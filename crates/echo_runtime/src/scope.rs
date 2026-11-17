@@ -1646,9 +1646,7 @@ mod tests {
         echo_runtime_scope_register(b);
         let a = echo_runtime_struct_new();
         echo_runtime_scope_register(a);
-        unsafe {
-            struct_set_str(a, "child", b);
-        }
+        struct_set_str(a, "child", b);
         assert_eq!(test_owner_scope_id(a), Some(1));
         assert_eq!(test_owner_scope_id(b), Some(1));
 
@@ -1685,10 +1683,8 @@ mod tests {
         let b = echo_runtime_struct_new();
         echo_runtime_scope_register(a);
         echo_runtime_scope_register(b);
-        unsafe {
-            struct_set_str(a, "to", b);
-            struct_set_str(b, "to", a);
-        }
+        struct_set_str(a, "to", b);
+        struct_set_str(b, "to", a);
         echo_runtime_scope_promote_graph(a, 0);
         assert_eq!(test_owner_scope_id(a), Some(0));
         assert_eq!(test_owner_scope_id(b), Some(0));
@@ -1712,9 +1708,7 @@ mod tests {
         echo_runtime_scope_enter(1); // S
         let a = echo_runtime_struct_new();
         echo_runtime_scope_register(a);
-        unsafe {
-            struct_set_str(a, "parent", shared);
-        }
+        struct_set_str(a, "parent", shared);
         echo_runtime_scope_promote_graph(a, 0);
 
         assert_eq!(test_owner_scope_id(a), Some(0));
@@ -1774,9 +1768,7 @@ mod tests {
             echo_runtime_scope_register(b);
             let a = echo_runtime_struct_new();
             echo_runtime_scope_register(a);
-            unsafe {
-                struct_set_str(a, "child", b);
-            }
+            struct_set_str(a, "child", b);
             echo_runtime_scope_promote_graph(a, 0);
             echo_runtime_scope_exit(1);
             let live_a = crate::is_live_heap(a);
