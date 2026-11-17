@@ -30,7 +30,8 @@ use echo_codegen_abi::{
 use std::path::{Path, PathBuf};
 
 use echo_codegen_abi::{
-    RT_BYTES_CAT, RT_BYTES_FROM_I64, RT_BYTES_FROM_STR, RT_BYTES_GET, RT_BYTES_LEN, RT_BYTES_SLICE,
+    RT_BYTES_CAT, RT_BYTES_FROM_I64, RT_BYTES_FROM_STR, RT_BYTES_GET, RT_BYTES_INDEX_OF,
+    RT_BYTES_LEN, RT_BYTES_SLICE,
     RT_EPRINT, RT_FLOAT_FROM_F64, RT_FLOAT_TO_F64, RT_FS_COPY, RT_FS_CREATE_DIR,
     RT_FS_CREATE_DIR_ALL, RT_FS_EXISTS, RT_FS_FILE_CLOSE, RT_FS_FILE_READ, RT_FS_FILE_SEEK,
     RT_FS_FILE_WRITE, RT_FS_IS_DIR, RT_FS_IS_FILE, RT_FS_JOIN, RT_FS_METADATA, RT_FS_OPEN_APPEND,
@@ -142,6 +143,10 @@ pub const RUNTIME_EXPORTS: &[RuntimeExport] = &[
     RuntimeExport {
         name: "bytes_slice",
         native: RT_BYTES_SLICE,
+    },
+    RuntimeExport {
+        name: "bytes_index_of",
+        native: RT_BYTES_INDEX_OF,
     },
     RuntimeExport {
         name: "bytes_cat",

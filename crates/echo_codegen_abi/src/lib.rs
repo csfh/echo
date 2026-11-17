@@ -80,6 +80,9 @@ pub const RT_BYTES_FROM_I64: &str = "echo_runtime_bytes_from_i64";
 /// `echo_runtime_bytes_slice(b, start, end) -> bytes` — byte range `[start, end)`.
 pub const RT_BYTES_SLICE: &str = "echo_runtime_bytes_slice";
 
+/// `echo_runtime_bytes_index_of(hay, needle, from) -> int` — first match at or after `from`, or -1.
+pub const RT_BYTES_INDEX_OF: &str = "echo_runtime_bytes_index_of";
+
 /// `echo_runtime_bytes_cat(a, b) -> bytes` — concatenate two bytes values.
 pub const RT_BYTES_CAT: &str = "echo_runtime_bytes_cat";
 

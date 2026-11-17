@@ -1,0 +1,145 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg bytes
+  bind_dollar
+    name hay
+    bytes_rich
+  bind_dollar
+    name a
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 0
+  bind_dollar
+    name b
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 3
+  bind_dollar
+    name c
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 7
+  bind_dollar
+    name d
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 0
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  bind_dollar
+    name e
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 4
+  bind_dollar
+    name f
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 10
+  bind_dollar
+    name g
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      number 11
+  bind_dollar
+    name h
+    call
+      field index_of
+        name bytes
+      name hay
+      bytes_rich
+      binary Sub
+        number 0
+        number 1
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  bind_dollar
+    name bin
+    bytes_rich
+  bind_dollar
+    name i
+    call
+      field index_of
+        name bytes
+      name bin
+      bytes_rich
+      number 0
+  bind_dollar
+    name j
+    call
+      field index_of
+        name bytes
+      name bin
+      bytes_rich
+      number 2
+  bind_dollar
+    name k
+    call
+      field index_of
+        name bytes
+      name bin
+      bytes_rich
+      number 0
+  bind_dollar
+    name l
+    call
+      field index_of
+        name bytes
+      name bin
+      bytes_rich
+      number 0
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  bind_dollar
+    name m
+    call
+      field index_of
+        name bytes
+      bytes_rich
+      bytes_rich
+      number 0
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name m

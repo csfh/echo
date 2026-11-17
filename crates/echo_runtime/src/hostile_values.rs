@@ -74,6 +74,9 @@ fn natives() -> Vec<(&'static str, usize, Call)> {
         ("bytes_slice", 3, |a, b, c| {
             let _ = unsafe { crate::echo_runtime_bytes_slice(a, b, c) };
         }),
+        ("bytes_index_of", 3, |a, b, c| {
+            let _ = crate::echo_runtime_bytes_index_of(a, b, c);
+        }),
         ("bytes_cat", 2, |a, b, c| {
             let _ = unsafe { crate::echo_runtime_bytes_cat(a, b) };
         }),
