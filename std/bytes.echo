@@ -3,10 +3,11 @@
 ;
 ; Public API:
 ;   len, is_empty, get, slice, cat, from_int, from_str
-;   contains, starts_with, ends_with
+;   index_of, contains, starts_with, ends_with
 ; `get` / `slice` are **result-shaped**: err is `"out of bounds"`.
 ; `get` ok is `ui8` (alias `byte`).
 ; `slice` is half-open byte range [start, end).
+; `index_of(hay, needle, from)` is a plain int, -1 when absent (hot path of framing parsers).
 ; `contains` / `starts_with` / `ends_with` are booleans (empty needle is true).
 ;
 ; Suite: xo test std/bytes.echo (XO_TEST).
@@ -55,27 +56,16 @@ $ from_str = (s) {
     ^ runtime.bytes_from_str(s)
 }
 
-; Subsequence search via slice + deep bytes `==` (empty needle is true).
+; index_of(hay, needle, from) -> int: the first position >= from where `needle` occurs in
+; `hay`, or -1 (an empty needle is found at `from`). Plain int, not option-shaped: it is the
+; hot path of framing parsers (find the next CRLF). -1 also for from < 0 or from > len(hay).
+$ index_of = (hay, needle, from) {
+    ^ runtime.bytes_index_of(hay, needle, from)
+}
+
+; Subsequence search (empty needle is true).
 $ contains = (hay, needle) {
-    $ hn = len(hay)
-    $ nn = len(needle)
-    ? nn == 0 || nn > hn {
-        ^ nn == 0
-    }
-    ~ i = 0
-    $ last = hn - nn
-    * i <= last {
-        | slice(hay, i, i + nn) {
-            $ part {
-                ? part == needle {
-                    ^ 0 == 0
-                }
-            }
-            ! e {}
-        }
-        ~ i = i + 1
-    }
-    ^ 0 == 1
+    ^ index_of(hay, needle, 0) >= 0
 }
 
 $ starts_with = (b, prefix) {
@@ -160,6 +150,22 @@ test.it("from_int_le", () {
             test.fail(e)
         }
     }
+})
+
+test.it("index_of", () {
+    $ hay = b"ab\r\ncd\r\nef"
+    test.eq(index_of(hay, b"\r\n", 0), 2)
+    test.eq(index_of(hay, b"\r\n", 3), 6)
+    test.eq(index_of(hay, b"\r\n", 7), -1)
+    test.eq(index_of(hay, b"ef", 0), 8)
+    test.eq(index_of(hay, b"efg", 0), -1)
+    test.eq(index_of(hay, b"", 4), 4)
+    test.eq(index_of(hay, b"", len(hay)), len(hay))
+    test.eq(index_of(hay, b"", len(hay) + 1), -1)
+    test.eq(index_of(hay, b"a", 0 - 1), -1)
+    test.eq(index_of(b"aab", b"ab", 0), 1)
+    test.eq(index_of(b"", b"a", 0), -1)
+    test.eq(index_of(b"\xff\x00\xfe", b"\x00", 0), 1)
 })
 
 test.it("slice_cat", () {
@@ -326,4 +332,4 @@ test.bench("checksum_64k", () {
     }
 })
 
-\ len, is_empty, get, slice, cat, from_int, from_str, contains, starts_with, ends_with
+\ len, is_empty, get, slice, cat, from_int, from_str, index_of, contains, starts_with, ends_with

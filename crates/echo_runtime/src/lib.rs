@@ -1058,6 +1058,34 @@ pub extern "C" fn echo_runtime_bytes_slice(handle: i64, start: i64, end: i64) ->
     bytes_to_handle(b[start as usize..end as usize].to_vec())
 }
 
+/// `bytes_index_of(hay, needle, from) -> index`: the first position `>= from` where `needle`
+/// occurs in `hay`, or -1. An empty needle is found at `from`. -1 as well when either argument
+/// is not bytes, `from < 0` or `from > len(hay)`. Total: never allocates, never fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_runtime_bytes_index_of(hay: i64, needle: i64, from: i64) -> i64 {
+    let (Some(h), Some(n)) = (bytes_as_slice(hay), bytes_as_slice(needle)) else {
+        return -1;
+    };
+    if from < 0 || from as usize > h.len() {
+        return -1;
+    }
+    let from = from as usize;
+    let Some(&first) = n.first() else {
+        return from as i64;
+    };
+    let mut at = from;
+    // Scan for the first byte, then compare the rest: fast for the short needles framing uses.
+    while let Some(off) = h[at..].iter().position(|&b| b == first) {
+        let start = at + off;
+        match h.get(start..start + n.len()) {
+            Some(w) if w == n => return start as i64,
+            Some(_) => at = start + 1,
+            None => return -1,
+        }
+    }
+    -1
+}
+
 /// Concatenate two **bytes** handles → new bytes handle.
 /// Non-bytes arguments contribute empty payloads.
 #[unsafe(no_mangle)]
@@ -2198,6 +2226,54 @@ mod tests {
             bytes_data(echo_runtime_bytes_from_str(s)).as_deref(),
             Some(&b"Hi"[..])
         );
+    }
+
+    /// `bytes_index_of` against a naive reference over every (hay, needle, from) of a small alphabet.
+    #[test]
+    fn bytes_index_of_matches_a_naive_search() {
+        fn naive(h: &[u8], n: &[u8], from: i64) -> i64 {
+            if from < 0 || from as usize > h.len() {
+                return -1;
+            }
+            let from = from as usize;
+            (from..=h.len().saturating_sub(n.len()))
+                .find(|&i| i + n.len() <= h.len() && &h[i..i + n.len()] == n)
+                .map_or(-1, |i| i as i64)
+        }
+        let alphabet = [b'a', b'b'];
+        let mut words: Vec<Vec<u8>> = vec![vec![]];
+        for len in 1..=5usize {
+            for code in 0..(1u32 << len) {
+                words.push((0..len).map(|i| alphabet[((code >> i) & 1) as usize]).collect());
+            }
+        }
+        for h in &words {
+            let hh = bytes_to_handle(h.clone());
+            for n in &words {
+                let nh = bytes_to_handle(n.clone());
+                for from in -1..=(h.len() as i64 + 1) {
+                    assert_eq!(
+                        echo_runtime_bytes_index_of(hh, nh, from),
+                        naive(h, n, from),
+                        "hay {h:?} needle {n:?} from {from}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_index_of_is_total_on_non_bytes_and_keeps_binary_data() {
+        let h = bytes_to_handle(vec![0xff, 0x00, b'\r', b'\n', 0x00]);
+        let crlf = bytes_to_handle(b"\r\n".to_vec());
+        assert_eq!(echo_runtime_bytes_index_of(h, crlf, 0), 2);
+        let nul = bytes_to_handle(vec![0x00]);
+        assert_eq!(echo_runtime_bytes_index_of(h, nul, 0), 1);
+        assert_eq!(echo_runtime_bytes_index_of(h, nul, 2), 4);
+        for v in [0i64, 4096, 10_000, 1 << 40, -8, i64::MAX] {
+            assert_eq!(echo_runtime_bytes_index_of(v, crlf, 0), -1, "hay {v}");
+            assert_eq!(echo_runtime_bytes_index_of(h, v, 0), -1, "needle {v}");
+        }
     }
 
     #[test]

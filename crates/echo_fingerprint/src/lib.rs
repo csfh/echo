@@ -38,7 +38,7 @@ pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 pub const CODEGEN_VERSION: u32 = 25; // null function value aborts instead of evaluating to 0
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
 /// Bumped when runtime deep eq / identity eq / locator heap changes.
-pub const RUNTIME_ABI_VERSION: u32 = 69; // + tcp_read_all / tls_read_all (read to EOF)
+pub const RUNTIME_ABI_VERSION: u32 = 70; // + bytes_index_of
 pub const STDLIB_VERSION: u32 = 41; // streamed HTTP + std/store + std/git
 pub const DIAGNOSTICS_VERSION: u32 = 1;
 pub const TARGET_OPTIONS_VERSION: u32 = 1;

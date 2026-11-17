@@ -24,7 +24,7 @@ use echo_ast::{BinaryOp, UnaryOp};
 use echo_codegen_abi::{
     C_MAIN, ECHO_ENTRY, RT_ABORT, RT_AES_GCM_DECRYPT, RT_AES_GCM_ENCRYPT, RT_BASE64_DECODE,
     RT_BASE64_ENCODE, RT_BYTES_CAT, RT_BYTES_FROM_I64, RT_BYTES_FROM_PTR, RT_BYTES_FROM_STR,
-    RT_BYTES_FROM_VALUE, RT_BYTES_GET, RT_BYTES_LEN, RT_BYTES_SLICE, RT_CRYPTO_RANDOM_BYTES,
+    RT_BYTES_FROM_VALUE, RT_BYTES_GET, RT_BYTES_INDEX_OF, RT_BYTES_LEN, RT_BYTES_SLICE, RT_CRYPTO_RANDOM_BYTES,
     RT_CRYPTO_RANDOM_U64, RT_DNS_LOOKUP, RT_EPRINT, RT_EQ, RT_EQ_ID, RT_FLOAT_FROM_F64,
     RT_FLOAT_TO_F64, RT_FN_CODE, RT_FN_NEW, RT_FN_SHAPE, RT_FS_CHMOD, RT_FS_COPY, RT_FS_CREATE_DIR,
     RT_FS_CREATE_DIR_ALL, RT_FS_CREATE_TEMP, RT_FS_EXISTS, RT_FS_FILE_CLOSE, RT_FS_FILE_READ,
@@ -159,6 +159,7 @@ pub fn emit_llvm_with(prog: &MirProgram, opt: OptLevel) -> EmitResult {
     let str_slice_ty = i64t.fn_type(&[i64t.into(), i64t.into(), i64t.into()], false);
     module.add_function(RT_STR_SLICE, str_slice_ty, None);
     module.add_function(RT_BYTES_SLICE, str_slice_ty, None);
+    module.add_function(RT_BYTES_INDEX_OF, str_slice_ty, None);
     module.add_function(RT_REFLECT_KIND, str_from_int_ty, None);
     module.add_function(RT_REFLECT_KIND_NAME, str_from_int_ty, None);
     module.add_function(RT_REFLECT_KEY_BYTES, str_from_int_ty, None);
@@ -802,6 +803,12 @@ pub fn run_jit_ir_with(ir: &str, opt: OptLevel) -> Result<i64, String> {
         &ee,
         RT_BYTES_SLICE,
         echo_runtime_bytes_slice as extern "C" fn(i64, i64, i64) -> i64 as usize,
+    )?;
+    map_runtime_symbol(
+        &module,
+        &ee,
+        RT_BYTES_INDEX_OF,
+        echo_runtime_bytes_index_of as extern "C" fn(i64, i64, i64) -> i64 as usize,
     )?;
     map_runtime_symbol(
         &module,
@@ -2038,8 +2045,8 @@ use echo_runtime::{
     echo_runtime_abort, echo_runtime_aes_gcm_decrypt, echo_runtime_aes_gcm_encrypt,
     echo_runtime_base64_decode, echo_runtime_base64_encode, echo_runtime_bytes_cat,
     echo_runtime_bytes_from_i64, echo_runtime_bytes_from_ptr, echo_runtime_bytes_from_str,
-    echo_runtime_bytes_from_value, echo_runtime_bytes_get, echo_runtime_bytes_len,
-    echo_runtime_bytes_slice, echo_runtime_crypto_random_bytes, echo_runtime_crypto_random_u64,
+    echo_runtime_bytes_from_value, echo_runtime_bytes_get, echo_runtime_bytes_index_of,
+    echo_runtime_bytes_len, echo_runtime_bytes_slice, echo_runtime_crypto_random_bytes, echo_runtime_crypto_random_u64,
     echo_runtime_dns_lookup, echo_runtime_eprint, echo_runtime_eq, echo_runtime_eq_id,
     echo_runtime_float_from_f64, echo_runtime_float_to_f64, echo_runtime_fn_code,
     echo_runtime_fn_new, echo_runtime_fn_shape, echo_runtime_fs_chmod, echo_runtime_fs_copy,
@@ -4257,6 +4264,7 @@ fn emit_call<'ctx>(
             } else if native == RT_UDP_SEND_TO
                 || native == RT_STR_SLICE
                 || native == RT_BYTES_SLICE
+                || native == RT_BYTES_INDEX_OF
                 || native == RT_STR_REPLACE
                 || native == RT_HASH_KEY
                 || native == RT_TLS_ACCEPT

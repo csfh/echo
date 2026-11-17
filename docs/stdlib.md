@@ -251,7 +251,7 @@ See also [`runtime-abi.md`](runtime-abi.md).
 |--------|------------------------------|-------------|------------------|
 | **I/O print** | `print`, `eprint`, `stdin_read` | `std/io` | `log` aliases `print` (stdout); `read` whole stdin as bytes |
 | **String** | `str_from_*`, `str_len`, `str_cat`, `str_get`, `str_slice`, `str_contains`, `str_starts_with`, `str_ends_with` | `std/str` | `is_empty`; result policy on `get`/`slice` |
-| **Bytes** | `bytes_len`, `bytes_get`, `bytes_slice`, `bytes_cat`, `bytes_from_i64`, `bytes_from_str` | `std/bytes` | `is_empty`; result policy on `get`/`slice`; `contains`/`starts_with`/`ends_with` |
+| **Bytes** | `bytes_len`, `bytes_get`, `bytes_slice`, `bytes_index_of`, `bytes_cat`, `bytes_from_i64`, `bytes_from_str` | `std/bytes` | `is_empty`; result policy on `get`/`slice`; `index_of` (plain int, -1 absent); `contains` is built on it; `starts_with`/`ends_with` |
 | **List** | `list_len`, `list_get` (+ language push/index) | `std/list` | `is_empty`, `contains`, `map`/`filter`/`fold` |
 | **Time** | `now_ms`, `sleep_ms` | `std/time` | — |
 | **Process** | `process_args`, `process_env_*`, `process_exit`, `process_run` | `std/process` | option `env`, result `run` |
@@ -424,7 +424,7 @@ Exports must match the `\ ` line in each module. Status of expansive rows is in
 | `std/io` | `print`, `log`, `eprint`, `read` | `print`/`log` → stdout; `eprint` → stderr; strings only; `read` whole stdin as bytes until EOF |
 | `std/str` | `from_int`, `from_float`, `from_bytes`, `from_duration`, `from_locator`, `from_debug`, `len`, `is_empty`, `cat`, `contains`, `starts_with`, `ends_with`, `get`, `slice`, `trim`, `to_lower`, `to_upper`, `split`, `replace`, `join`, `repeat`, `parse_int`, `parse_float` | suite; byte indices; ASCII-first case; parse result-shaped |
 | `std/list` | `len`, `is_empty`, `get`, `contains`, `sum_ints`, `sort_ints`, `map`, `filter`, `fold` | suite; HOFs take closed function values |
-| `std/bytes` | `len`, `is_empty`, `get`, `slice`, `cat`, `from_int`, `from_str`, `contains`, `starts_with`, `ends_with` | suite; empty needle is true |
+| `std/bytes` | `len`, `is_empty`, `get`, `slice`, `cat`, `from_int`, `from_str`, `index_of`, `contains`, `starts_with`, `ends_with` | suite; empty needle is true; e26 `run/bytes/010_index_of` |
 | `std/reflect` | `kind`, `kind_name`, `key_bytes`, `is_*`, `KIND_*` | suite (not tools `echo_reflection`) |
 | `std/time` | `now_ms`, `sleep_ms`, `mono_ms`, `format`, `parse` | suite; chrono strftime-like patterns |
 | `std/process` | `args`, `env`, `env_set`, `env_unset`, `exit`, `run`, `run_capture`, `run_cwd`, `spawn_pipes`, `pipe_write`, `pipe_read`, `pipe_close`, `wait` | suite; option `env`; pipes product `{ child, stdin, stdout, stderr }`; `run_capture` / `run_cwd` product `{ code, stdout, stderr }` |

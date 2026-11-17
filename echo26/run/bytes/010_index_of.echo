@@ -1,0 +1,31 @@
+; bytes.index_of(hay, needle, from): first match at or after `from`, else -1. Plain int.
+; Binary data (0xff, NUL, CR LF) is searched byte for byte.
+/ std/io
+/ std/str
+/ std/bytes
+
+$ hay = b"ab\r\ncd\r\nef"
+$ a = bytes.index_of(hay, b"\r\n", 0)
+$ b = bytes.index_of(hay, b"\r\n", 3)
+$ c = bytes.index_of(hay, b"\r\n", 7)
+$ d = bytes.index_of(hay, b"efg", 0)
+io.print("{a} {b} {c} {d}")
+
+; empty needle: found at `from`; `from` past the end or negative: -1
+$ e = bytes.index_of(hay, b"", 4)
+$ f = bytes.index_of(hay, b"", 10)
+$ g = bytes.index_of(hay, b"", 11)
+$ h = bytes.index_of(hay, b"a", 0 - 1)
+io.print("{e} {f} {g} {h}")
+
+; NUL and high bytes are ordinary
+$ bin = b"\xff\x00\r\n\x00\xfe"
+$ i = bytes.index_of(bin, b"\x00", 0)
+$ j = bytes.index_of(bin, b"\x00", 2)
+$ k = bytes.index_of(bin, b"\xfe", 0)
+$ l = bytes.index_of(bin, b"\r\n", 0)
+io.print("{i} {j} {k} {l}")
+
+; a needle that starts matching and then fails must not be skipped: aab / ab
+$ m = bytes.index_of(b"aab", b"ab", 0)
+io.print(str.from_int(m))

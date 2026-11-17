@@ -131,6 +131,7 @@ List lits, for-in, index, result/option packing emit `echo_runtime_*` from
 | `echo_runtime_str_starts_with` | `int64_t (s, prefix)` | 1/0 |
 | `echo_runtime_str_ends_with` | `int64_t (s, suffix)` | 1/0 |
 | `echo_runtime_bytes_slice` | `int64_t (b, start, end)` | byte range `[start,end)`; empty if invalid |
+| `echo_runtime_bytes_index_of` | `int64_t (hay, needle, from)` | first match at or after `from`, else -1 (empty needle: `from`); -1 for non-bytes, `from < 0` or `from > len`; never allocates |
 | `echo_runtime_bytes_cat` | `int64_t (a, b)` | concatenate bytes |
 | `echo_runtime_bytes_from_str` | `int64_t (string)` | UTF-8 payload as bytes |
 | `echo_runtime_reflect_kind` | `int64_t (int64_t)` | Value kind code (`0`=int; heap tags match header) |
