@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use crate::{
-    bytes_as_slice, bytes_to_handle, echo_runtime_list_new, echo_runtime_struct_new,
-    heap_to_handle, is_live_heap, list_push_value, note_heap_free, string_as_str,
+    HEAP_MAGIC, HeapHeader, bytes_as_slice, bytes_to_handle, echo_runtime_list_new,
+    echo_runtime_struct_new, heap_to_handle, list_push_value, string_as_str,
     string_handle_from_utf8, struct_set_value,
 };
 
@@ -102,8 +102,26 @@ fn empty_body() -> i64 {
     bytes_to_handle(Vec::new())
 }
 
+/// Kind code of a store handle (`reflect.kind_name` says `store`).
+pub(crate) const KIND_STORE: u32 = 15;
+
+/// The heap value behind a store handle. The store itself lives in `STORES`, keyed
+/// by this handle; the box exists so the handle has an address of its own and, like
+/// every registered handle, starts with a [`HeapHeader`] (a bare `Box<u8>` made
+/// every probe of this handle read past a 1-byte allocation).
+#[repr(C)]
+struct EchoStoreHandle {
+    header: HeapHeader,
+}
+
 fn insert_store(store: Store) -> i64 {
-    let handle = heap_to_handle(Box::new(1u8));
+    let handle = heap_to_handle(Box::new(EchoStoreHandle {
+        header: HeapHeader {
+            magic: HEAP_MAGIC,
+            kind: KIND_STORE,
+            promotion_epoch: 0,
+        },
+    }));
     stores().insert(handle, store);
     handle
 }
@@ -152,9 +170,8 @@ pub extern "C" fn echo_runtime_store_close(handle: i64) -> i64 {
         return 0;
     }
     stores().remove(&handle);
-    if is_live_heap(handle) {
-        note_heap_free(handle);
-        let _ = unsafe { Box::from_raw(handle as *mut u8) };
+    if crate::checked_ref::<EchoStoreHandle>(handle, KIND_STORE).is_some() {
+        crate::free_handle::<EchoStoreHandle>(handle);
     }
     0
 }

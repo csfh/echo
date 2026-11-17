@@ -1,0 +1,110 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg bytes
+  import
+    seg std
+    seg reflect
+  bind_dollar
+    name a
+    number 4096
+  bind_dollar
+    name b
+    number 10000
+  bind_dollar
+    name c
+    number 1099511627776
+  bind_dollar
+    name d
+    binary Sub
+      number 0
+      number 8192
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_debug
+          name str
+        name c
+  bind_dollar
+    name xs
+    list
+      name a
+      name b
+      name c
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_debug
+          name str
+        name xs
+  bind_dollar
+    name bs
+    bytes_rich
+  bind_dollar
+    name n
+    call
+      field len
+        name bytes
+      name bs
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name n
+  expr_stmt
+    call
+      field print
+        name io
+      name c
+  expr_stmt
+    call
+      field eprint
+        name io
+      name c
+  bind_dollar
+    name k
+    call
+      field kind
+        name reflect
+      name c
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name k
+  bind_dollar
+    name sum
+    binary Add
+      name a
+      name b
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich

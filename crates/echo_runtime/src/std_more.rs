@@ -487,8 +487,8 @@ pub extern "C" fn echo_runtime_process_run_cwd(program: i64, args: i64, cwd: i64
 
 // --- process pipes (spawn + stdin/stdout/stderr handles) ---
 
-const KIND_PROC_CHILD: u32 = 32;
-const KIND_PROC_PIPE: u32 = 33;
+pub(crate) const KIND_PROC_CHILD: u32 = 32;
+pub(crate) const KIND_PROC_PIPE: u32 = 33;
 
 #[repr(C)]
 struct EchoProcChild {
@@ -525,12 +525,13 @@ fn proc_pipe_header() -> crate::HeapHeader {
 }
 
 fn pipe_handle(inner: ProcPipeInner) -> i64 {
-    // Like TCP/TLS: do not note_heap_alloc — scope free would reclaim handles
-    // held only in returned products.
-    Box::into_raw(Box::new(EchoProcPipe {
+    // A resource handle: recognised as a value of its kind (reflection, formatting,
+    // equality) but not owned or freed by scope — scope free would reclaim handles
+    // held only in returned products. See `resource_to_handle`.
+    crate::resource_to_handle(Box::new(EchoProcPipe {
         header: proc_pipe_header(),
         inner: Some(inner),
-    })) as i64
+    }))
 }
 
 /// Spawn with piped stdin/stdout/stderr.
@@ -580,10 +581,10 @@ pub extern "C" fn echo_runtime_process_spawn_pipes(program: i64, args: i64) -> i
         let _ = child.wait();
         return fail();
     };
-    let child_h = Box::into_raw(Box::new(EchoProcChild {
+    let child_h = crate::resource_to_handle(Box::new(EchoProcChild {
         header: proc_child_header(),
         child: Some(child),
-    })) as i64;
+    }));
     let st = echo_runtime_struct_new();
     struct_set_str(st, "ok", 1);
     struct_set_str(st, "child", child_h);
@@ -703,9 +704,9 @@ pub extern "C" fn echo_runtime_process_wait(child: i64) -> i64 {
 // non-Unix they return handle 0 / -1. The listener/stream types are Unix-only.
 
 #[cfg(unix)]
-const KIND_UNIX_LISTENER: u32 = 30;
+pub(crate) const KIND_UNIX_LISTENER: u32 = 30;
 #[cfg(unix)]
-const KIND_UNIX_STREAM: u32 = 31;
+pub(crate) const KIND_UNIX_STREAM: u32 = 31;
 
 #[cfg(unix)]
 #[repr(C)]
@@ -740,7 +741,7 @@ pub extern "C" fn echo_runtime_unix_listen(path: i64) -> i64 {
                 path: p,
                 inner: Some(lis),
             });
-            Box::into_raw(boxed) as i64
+            crate::resource_to_handle(boxed)
         }
         Err(_) => 0,
     }
@@ -779,7 +780,7 @@ pub extern "C" fn echo_runtime_unix_accept(listener: i64) -> i64 {
                     },
                     inner: Some(stream),
                 });
-                Box::into_raw(boxed) as i64
+                crate::resource_to_handle(boxed)
             }
             Err(_) => 0,
         }
@@ -808,7 +809,7 @@ pub extern "C" fn echo_runtime_unix_connect(path: i64) -> i64 {
                 },
                 inner: Some(stream),
             });
-            Box::into_raw(boxed) as i64
+            crate::resource_to_handle(boxed)
         }
         Err(_) => 0,
     }

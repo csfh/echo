@@ -1,0 +1,25 @@
+; Integers that look like pointers (8-aligned, >= 4096: 4096, 10000, 1 << 40, -8192) are plain values: interpolating,
+; printing, formatting, measuring and reflecting on them must never read them as memory addresses.
+/ std/io
+/ std/str
+/ std/bytes
+/ std/reflect
+
+$ a = 4096
+$ b = 10000
+$ c = 1099511627776
+$ d = 0 - 8192
+io.print("a={a} b={b} c={c} d={d}")
+io.print(str.from_debug(c))
+$ xs = [a, b, c]
+io.print(str.from_debug(xs))
+$ bs = b"n={b}"
+$ n = bytes.len(bs)
+io.print(str.from_int(n))
+io.print(c)
+io.eprint(c)
+$ k = reflect.kind(c)
+io.print(str.from_int(k))
+$ sum = a + b
+io.print("sum={sum}")
+io.print("done")
