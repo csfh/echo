@@ -1,0 +1,54 @@
+; Keys created inside a loop iteration (and inside a function) and stored in the map must outlive
+; the iteration that made them, even after later allocations reuse freed memory.
+/ std/io
+/ std/str
+/ std/collections/map
+
+$ fill = (m, n) {
+    ~ i = 0
+    * i < n {
+        m.put(str.from_int(i), i)
+        ~ i = i + 1
+    }
+    ^ n
+}
+
+$ show = (m, k) {
+    | m.get(k) {
+        $ v {
+            io.print(str.from_int(v))
+        }
+        : {
+            io.print("miss")
+        }
+    }
+}
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = str.from_int(777)
+    $ c = [81, 82, 83]
+    ^ a[0] + c[0]
+}
+
+$ s = map.make()
+$ d = fill(s, 100)
+$ t = map.make()
+~ i = 0
+* i < 50 {
+    t.put(str.from_int(i), i * 2)
+    ~ i = i + 1
+}
+~ c = 0
+* c < 300 {
+    $ x = churn()
+    ~ c = c + 1
+}
+$ n = s.len()
+io.print(str.from_int(n))
+show(s, "0")
+show(s, "49")
+show(s, "99")
+show(s, "100")
+show(t, "49")
+show(t, "7")

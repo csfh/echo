@@ -1,0 +1,191 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg collections
+    seg map
+  bind_dollar
+    name fill
+    fn
+      param m
+      param n
+      bind_tilde
+        name i
+        number 0
+      loop_while
+        binary Lt
+          name i
+          name n
+        expr_stmt
+          call
+            field put
+              name m
+            call
+              field from_int
+                name str
+              name i
+            name i
+        bind_tilde
+          name i
+          binary Add
+            name i
+            number 1
+      return
+        name n
+  bind_dollar
+    name show
+    fn
+      param m
+      param k
+      match
+        call
+          field get
+            name m
+          name k
+        arm_ok v
+          expr_stmt
+            call
+              field print
+                name io
+              call
+                field from_int
+                  name str
+                name v
+        arm_default
+          expr_stmt
+            call
+              field print
+                name io
+              string_rich
+  bind_dollar
+    name churn
+    fn
+      bind_dollar
+        name a
+        list
+          number 91
+          number 92
+          number 93
+      bind_dollar
+        name b
+        call
+          field from_int
+            name str
+          number 777
+      bind_dollar
+        name c
+        list
+          number 81
+          number 82
+          number 83
+      return
+        binary Add
+          index
+            name a
+            number 0
+          index
+            name c
+            number 0
+  bind_dollar
+    name s
+    call
+      field make
+        name map
+  bind_dollar
+    name d
+    call
+      name fill
+      name s
+      number 100
+  bind_dollar
+    name t
+    call
+      field make
+        name map
+  bind_tilde
+    name i
+    number 0
+  loop_while
+    binary Lt
+      name i
+      number 50
+    expr_stmt
+      call
+        field put
+          name t
+        call
+          field from_int
+            name str
+          name i
+        binary Mul
+          name i
+          number 2
+    bind_tilde
+      name i
+      binary Add
+        name i
+        number 1
+  bind_tilde
+    name c
+    number 0
+  loop_while
+    binary Lt
+      name c
+      number 300
+    bind_dollar
+      name x
+      call
+        name churn
+    bind_tilde
+      name c
+      binary Add
+        name c
+        number 1
+  bind_dollar
+    name n
+    call
+      field len
+        name s
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name n
+  expr_stmt
+    call
+      name show
+      name s
+      string_rich
+  expr_stmt
+    call
+      name show
+      name s
+      string_rich
+  expr_stmt
+    call
+      name show
+      name s
+      string_rich
+  expr_stmt
+    call
+      name show
+      name s
+      string_rich
+  expr_stmt
+    call
+      name show
+      name t
+      string_rich
+  expr_stmt
+    call
+      name show
+      name t
+      string_rich

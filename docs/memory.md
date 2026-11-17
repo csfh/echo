@@ -210,13 +210,19 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   it to the frame below (the caller). It stops at any allocation owned further
   down, so `^ .` or returning a parameter costs one lookup. With no frame below
   the boundary it falls back to dropping ownership of the whole graph.
-- **Store barrier.** `list_push`, `list_set` and `struct_set` check the stored
-  value: if it is owned by a frame newer than the container's owner, its graph
-  (the part owned by that frame) is rehomed to the container's frame. A value a
-  callee allocates and pushes into a receiver the caller owns (a hash-table
-  entry in a bucket) therefore outlives the callee's frame. A value stored into
-  a foreign (task-captured) container is pinned: it outlives every frame of the
-  worker and is leaked rather than freed.
+- **Store barrier.** `list_push`, `list_set` and `struct_set` make the container
+  claim what it stores: everything reachable from the stored value that is
+  shorter-lived than the container moves to the container's frame. Allocations
+  owned by a newer frame are rehomed, and allocations nobody owns (an inline
+  literal such as the `entry { key: key, ... }` struct `hash_table.put` pushes
+  into a bucket, or a value a native built) are adopted. The walk stops at
+  allocations the container's frame or an older one already owns. A value a
+  callee allocates and pushes into a receiver the caller owns therefore outlives
+  the callee's frame, and so does a key a loop iteration created and stored
+  inside such an entry. A value stored into a foreign (task-captured) container
+  is pinned: it outlives every frame of the worker and is leaked rather than
+  freed. An unowned container is skipped; registering it later adopts what it
+  holds.
 - **Adoption on register.** `echo_runtime_scope_register(root)` also owns every
   *unowned* managed allocation reachable from `root` (stopping at anything that
   already has an owner). Nested literals (`bag { items: [] }`) and natives that
@@ -239,13 +245,18 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   owns (a task run inline on the spawning thread) are left alone.
 
 The invariant these rely on: **every live managed allocation reachable from an
-owned one is itself owned, or is pinned foreign.**
+owned one is itself owned (by that frame or an older one), or is pinned
+foreign.** Breaking it is a use-after-free: an unowned container used to hide a
+key owned by a loop iteration, so the key was freed while the map still pointed
+at it.
+
+`dead` tombstones outlive the physical free, so a fresh allocation on a recycled
+address inherits a stale one. Claiming and adoption skip an object only when it is
+really pending a deferred free (tombstone **and** in the deferred list), and clear
+a stale tombstone otherwise.
 
 **Known gaps (follow-ups, not yet fixed):**
 
-- About one handle leaks per `hash_table.put` (suspected: a native temporary
-  passed inline, such as the `reflect.key_bytes` buffer). Measured: +1 live
-  handle per `put`, +0 per `make()`.
 - The *spawner's* frame can free a value passed to a task before an unjoined
   task has read it (pins protect the worker side only). Spawn and join in the
   same frame is fine.
