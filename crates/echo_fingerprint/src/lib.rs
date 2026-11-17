@@ -35,7 +35,7 @@ pub const HIR_SCHEMA_VERSION: u32 = 4; // HirExprKind::Range
 pub const MIR_LOWERER_VERSION: u32 = 33; // # const duration/bytes/locator fold
 pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
-pub const CODEGEN_VERSION: u32 = 23; // store + git pack natives
+pub const CODEGEN_VERSION: u32 = 24; // AOT/JIT backend follows -O level
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
 /// Bumped when runtime deep eq / identity eq / locator heap changes.
 pub const RUNTIME_ABI_VERSION: u32 = 60; // store + git pack natives

@@ -77,9 +77,8 @@ impl OptLevel {
         }
     }
 
-    /// Clang `-O*` for object emission. After in-process `run_passes`, AOT uses
-    /// `-O0` so clang does not re-run the mid-end; this is only for completeness
-    /// when linking raw O0 IR.
+    /// Clang `-O*` that selects the **backend** level (instruction selection,
+    /// register allocation) when lowering the `.ll` to an object.
     #[must_use]
     pub fn clang_opt_flag(self) -> &'static str {
         match self {
@@ -88,6 +87,21 @@ impl OptLevel {
             Self::O2 => "-O2",
             Self::O3 => "-O3",
             Self::Oz => "-Oz",
+        }
+    }
+
+    /// Clang arguments for lowering IR already optimized by [`optimize_module`].
+    ///
+    /// The mid-end ran in-process, so clang must not run it again
+    /// (`-disable-llvm-passes`), but the backend still has to match the requested
+    /// level; `-O0` here would lower optimized IR with fast-isel and the fast
+    /// register allocator. At [`OptLevel::O0`] the IR is unoptimized and the
+    /// arguments are just `-O0`.
+    #[must_use]
+    pub fn clang_backend_args(self) -> Vec<&'static str> {
+        match self {
+            Self::O0 => vec!["-O0"],
+            _ => vec![self.clang_opt_flag(), "-Xclang", "-disable-llvm-passes"],
         }
     }
 }
@@ -141,6 +155,23 @@ pub fn optimize_module(module: &Module<'_>, opt: OptLevel) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clang_backend_args_match_level_and_skip_mid_end() {
+        assert_eq!(OptLevel::O0.clang_backend_args(), vec!["-O0"]);
+        for (opt, flag) in [
+            (OptLevel::O1, "-O1"),
+            (OptLevel::O2, "-O2"),
+            (OptLevel::O3, "-O3"),
+            (OptLevel::Oz, "-Oz"),
+        ] {
+            assert_eq!(
+                opt.clang_backend_args(),
+                vec![flag, "-Xclang", "-disable-llvm-passes"],
+                "{opt}"
+            );
+        }
+    }
 
     #[test]
     fn parse_all_supported_levels() {

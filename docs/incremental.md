@@ -172,7 +172,7 @@ cacheable compiler meaning (see crate header comments).
   `aot_binary_cache_key_with(ir, opt, LinkMode::Static)` so a static ELF never
   reuses a dynamic blob (ADR 0018).
 - **Hit:** write cached bytes to a temp path and exec (skip clang).
-- **Miss:** `link_aot` (clang at `-O0` after in-process mid-end) then store.
+- **Miss:** `link_aot_with` (clang backend at the build's `-O` after in-process mid-end) then store.
 - `--cache-status` prints `aot cache: hit|miss|bypass`.
 - **`xo build -o`** uses the **same** AOT binary cache key and store as `xo run`
   (hit → write cached bytes to `-o`; miss → link, store, write `-o`), plus the
