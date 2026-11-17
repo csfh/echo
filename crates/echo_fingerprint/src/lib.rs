@@ -32,7 +32,7 @@ pub const SEMANTICS_VERSION: u32 = 21; // sem-task-call: spawned calls must name
 pub const HIR_LOWERER_VERSION: u32 = 19; // qualified `+ module.f(args)` is a TaskSpawnFn
 pub const HIR_SCHEMA_VERSION: u32 = 4; // HirExprKind::Range
 /// Bumped when MIR handoff meaning changes (CFG/SSA/for-in, method fallthrough, …).
-pub const MIR_LOWERER_VERSION: u32 = 35; // qualified spawn resolved to the defining module
+pub const MIR_LOWERER_VERSION: u32 = 36; // a closed scope forgets the names it owned (sibling blocks may rebind a name)
 pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
 pub const CODEGEN_VERSION: u32 = 25; // null function value aborts instead of evaluating to 0

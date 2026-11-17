@@ -1,0 +1,113 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_tilde
+    name r
+    number 0
+  loop_while
+    binary Lt
+      name r
+      number 3
+    bind_dollar
+      name x
+      call
+        field from_int
+          name str
+        name r
+    bind_tilde
+      name r
+      binary Add
+        name r
+        number 1
+  bind_tilde
+    name q
+    number 0
+  loop_while
+    binary Lt
+      name q
+      number 3
+    bind_dollar
+      name x
+      call
+        field from_int
+          name str
+        binary Add
+          name q
+          number 10
+    bind_tilde
+      name q
+      binary Add
+        name q
+        number 1
+  if
+    binary Eq
+      name r
+      number 3
+    bind_dollar
+      name x
+      call
+        field from_int
+          name str
+        name r
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+  if
+    binary Eq
+      name q
+      number 3
+    bind_dollar
+      name x
+      call
+        field from_int
+          name str
+        name q
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+  bind_tilde
+    name names
+    list
+      string_rich
+      string_rich
+  loop_for n
+    name names
+    bind_dollar
+      name x
+      call
+        field cat
+          name str
+        name n
+        string_rich
+    expr_stmt
+      call
+        field print
+          name io
+        name x
+  loop_for n
+    name names
+    bind_dollar
+      name x
+      call
+        field cat
+          name str
+        string_rich
+        name n
+    expr_stmt
+      call
+        field print
+          name io
+        name x
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
