@@ -37,6 +37,26 @@ impl Ctx {
         *self.open.last().unwrap_or(&ROOT_SCOPE)
     }
 
+    /// Leave the innermost scope. The names it introduced die with it: forgetting them is what
+    /// lets a sibling block bind the same name afresh. Left in `bind_scope`, a dead owner makes
+    /// the sibling's `$ x = …` look like a reassignment of an outer variable, and its value is
+    /// promoted into a scope that has already exited ("promote to non-open scope").
+    fn close_scope(&mut self) {
+        let Some(id) = self.open.pop() else {
+            return;
+        };
+        let dead: Vec<String> = self
+            .bind_scope
+            .iter()
+            .filter(|&(_, &owner)| owner == id)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in dead {
+            self.bind_scope.remove(&name);
+            self.unique_fresh.remove(&name);
+        }
+    }
+
     fn alias_find(&mut self, name: &str) -> String {
         let p = self
             .alias_parent
@@ -363,10 +383,7 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx, after: &[MirStmt]) -> Vec<MirStmt> {
             }
             ok_b.extend(rewrite_seq(ok_body, ctx));
             ok_b.push(MirStmt::ScopeExit { id: ok_sid });
-            if let Some(n) = ok_name {
-                ctx.bind_scope.remove(n);
-            }
-            ctx.open.pop();
+            ctx.close_scope();
 
             ctx.open.push(err_sid);
             let mut err_b = Vec::new();
@@ -379,10 +396,7 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx, after: &[MirStmt]) -> Vec<MirStmt> {
             }
             err_b.extend(rewrite_seq(err_body, ctx));
             err_b.push(MirStmt::ScopeExit { id: err_sid });
-            if let Some(n) = err_name {
-                ctx.bind_scope.remove(n);
-            }
-            ctx.open.pop();
+            ctx.close_scope();
 
             vec![MirStmt::MatchTagged {
                 scrutinee: scrutinee.clone(),
@@ -556,7 +570,7 @@ fn rewrite_once_block(
     }
     b.extend(rewrite_seq(body, ctx));
     b.push(MirStmt::ScopeExit { id: sid });
-    ctx.open.pop();
+    ctx.close_scope();
     b
 }
 
@@ -589,15 +603,12 @@ fn rewrite_loop_with_demote_wrap(
     b.push(MirStmt::ScopeEnter { id: body_sid });
     b.extend(rewrite_seq(body, ctx));
     b.push(MirStmt::ScopeExit { id: body_sid });
-    if let Some(item) = for_item {
-        ctx.bind_scope.remove(item);
-    }
     ctx.loop_scopes.pop();
-    ctx.open.pop();
+    ctx.close_scope();
 
     out.push(make(b));
     out.push(MirStmt::ScopeExit { id: wrap });
-    ctx.open.pop();
+    ctx.close_scope();
     out
 }
 
@@ -2210,6 +2221,57 @@ mod tests {
             }
         }
         assert_eq!(n_calls, 1, "call must appear once, out={out:?}");
+    }
+
+    /// Two sibling blocks bind the same name to a fresh value. Each bind is new: the second
+    /// must not be promoted into the first block's scope, which has already exited.
+    #[test]
+    fn sibling_blocks_bind_the_same_name_afresh() {
+        let bind_in_block = || MirStmt::If {
+            arms: vec![(
+                MirExpr::ConstI64(1),
+                vec![MirStmt::Set {
+                    name: "x".into(),
+                    value: MirExpr::ListLit(vec![MirExpr::ConstI64(1)]),
+                    span: None,
+                }],
+            )],
+            else_body: None,
+        };
+        let body = vec![
+            bind_in_block(),
+            bind_in_block(),
+            MirStmt::ReturnOk(MirExpr::ConstI64(0), None),
+        ];
+        let out = inject_lifetime(body);
+        let mut promotes = Vec::new();
+        walk_promotes(&out, &mut promotes);
+        assert!(
+            promotes.is_empty(),
+            "a fresh bind in a sibling block promotes nowhere: {promotes:?}\n{out:?}"
+        );
+    }
+
+    /// The same for loops (each loop body is its own scope), and a name bound in a block must
+    /// not outlive it in the bind-owner table.
+    #[test]
+    fn closed_scope_forgets_its_names() {
+        let mut ctx = Ctx {
+            open: vec![ROOT_SCOPE, 1],
+            loop_scopes: vec![],
+            next_id: 2,
+            bind_scope: HashMap::new(),
+            unique_fresh: HashSet::new(),
+            alias_parent: HashMap::new(),
+        };
+        ctx.bind_scope.insert("inner".into(), 1);
+        ctx.bind_scope.insert("outer".into(), ROOT_SCOPE);
+        ctx.unique_fresh.insert("inner".into());
+        ctx.close_scope();
+        assert_eq!(ctx.open, vec![ROOT_SCOPE]);
+        assert!(!ctx.bind_scope.contains_key("inner"));
+        assert!(!ctx.unique_fresh.contains("inner"));
+        assert_eq!(ctx.bind_scope.get("outer"), Some(&ROOT_SCOPE));
     }
 
     #[test]

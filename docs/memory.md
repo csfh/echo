@@ -267,6 +267,13 @@ address inherits a stale one. Claiming and adoption skip an object only when it 
 really pending a deferred free (tombstone **and** in the deferred list), and clear
 a stale tombstone otherwise.
 
+**Names and scopes (lifetime pass).** A block owns the names it introduces; leaving the
+block forgets them (`Ctx::close_scope`). Two sibling blocks may therefore each bind the same
+name afresh. Before this, the first block's entry stayed in the owner table, the second
+block's `$ x = …` looked like a reassignment of an outer variable, and its value was
+promoted into the first block's scope, which had already exited
+("promote to non-open scope"). e26 `lifetime/018`, MIR tests `sibling_blocks_*`.
+
 **Known gaps (follow-ups, not yet fixed):**
 
 - A value stored into a container a task captured, *after* the spawn, is not
