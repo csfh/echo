@@ -33,6 +33,9 @@ pub(crate) struct TaskInner {
     shape: TaskShape,
     argc: u8,
     args: [i64; MAX_TASK_ARGS],
+    /// Handles pinned on the spawner's side for the task's lifetime: the arguments
+    /// and everything reachable from them (dropped when the body has finished).
+    pins: Vec<i64>,
     /// Still needs a language-level `-` join.
     joined: Mutex<bool>,
 }
@@ -46,7 +49,7 @@ pub struct EchoTask {
 /// Live tasks that have not been joined yet.
 static UNJOINED: AtomicUsize = AtomicUsize::new(0);
 
-/// All tasks created this process-session (for JIT drain between runs).
+/// Tasks that have not finished yet (for the JIT drain between runs).
 static LIVE: Mutex<Vec<Arc<TaskInner>>> = Mutex::new(Vec::new());
 
 fn task_header() -> HeapHeader {
@@ -73,6 +76,7 @@ pub(crate) fn test_alloc_task_handle() -> i64 {
         shape: 0,
         argc: 0,
         args: [0; MAX_TASK_ARGS],
+        pins: Vec::new(),
         joined: Mutex::new(true),
     });
     crate::heap_to_handle(Box::new(EchoTask {
@@ -124,6 +128,9 @@ fn new_task(entry: usize, shape: TaskShape, argc: u8, args: [i64; MAX_TASK_ARGS]
         2 => 2,
         _ => 0,
     };
+    // The task shares its arguments by reference and may outlive the frame that
+    // spawned it: keep them (and what they reach) alive until the body is done.
+    let pins = crate::scope::pin_for_task(&args[..usize::from(argc).min(MAX_TASK_ARGS)]);
     let inner = Arc::new(TaskInner {
         state: Mutex::new(TaskState::Pending),
         done: Condvar::new(),
@@ -131,6 +138,7 @@ fn new_task(entry: usize, shape: TaskShape, argc: u8, args: [i64; MAX_TASK_ARGS]
         shape,
         argc,
         args,
+        pins,
         joined: Mutex::new(false),
     });
     {
@@ -368,87 +376,56 @@ pub unsafe extern "C" fn echo_runtime_task_shape(handle: i64) -> i64 {
     task.inner.shape
 }
 
-fn invoke_plain(entry: usize, argc: u8, args: &[i64; MAX_TASK_ARGS]) -> i64 {
-    unsafe {
-        match argc {
-            0 => {
-                let f: unsafe extern "C" fn() -> i64 = std::mem::transmute(entry);
-                f()
-            }
-            1 => {
-                let f: unsafe extern "C" fn(i64) -> i64 = std::mem::transmute(entry);
-                f(args[0])
-            }
-            2 => {
-                let f: unsafe extern "C" fn(i64, i64) -> i64 = std::mem::transmute(entry);
-                f(args[0], args[1])
-            }
-            3 => {
-                let f: unsafe extern "C" fn(i64, i64, i64) -> i64 = std::mem::transmute(entry);
-                f(args[0], args[1], args[2])
-            }
-            4 => {
-                let f: unsafe extern "C" fn(i64, i64, i64, i64) -> i64 = std::mem::transmute(entry);
-                f(args[0], args[1], args[2], args[3])
-            }
+/// Call `entry` as `extern "C" fn(i64 x argc) -> $ret` with the first `argc` of
+/// `args` (up to [`MAX_TASK_ARGS`]). One table for every return width, so the two
+/// shapes cannot drift apart (the wide one used to stop at four arguments).
+macro_rules! invoke_by_arity {
+    ($ret:ty, $entry:expr, $argc:expr, $args:expr) => {{
+        let (entry, args) = ($entry, $args);
+        match $argc {
+            0 => std::mem::transmute::<usize, unsafe extern "C" fn() -> $ret>(entry)(),
+            1 => std::mem::transmute::<usize, unsafe extern "C" fn(i64) -> $ret>(entry)(args[0]),
+            2 => std::mem::transmute::<usize, unsafe extern "C" fn(i64, i64) -> $ret>(entry)(
+                args[0], args[1],
+            ),
+            3 => std::mem::transmute::<usize, unsafe extern "C" fn(i64, i64, i64) -> $ret>(entry)(
+                args[0], args[1], args[2],
+            ),
+            4 => std::mem::transmute::<usize, unsafe extern "C" fn(i64, i64, i64, i64) -> $ret>(
+                entry,
+            )(args[0], args[1], args[2], args[3]),
             5 => {
-                let f: unsafe extern "C" fn(i64, i64, i64, i64, i64) -> i64 =
-                    std::mem::transmute(entry);
-                f(args[0], args[1], args[2], args[3], args[4])
+                std::mem::transmute::<usize, unsafe extern "C" fn(i64, i64, i64, i64, i64) -> $ret>(
+                    entry,
+                )(args[0], args[1], args[2], args[3], args[4])
             }
-            6 => {
-                let f: unsafe extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
-                    std::mem::transmute(entry);
-                f(args[0], args[1], args[2], args[3], args[4], args[5])
-            }
-            7 => {
-                let f: unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 =
-                    std::mem::transmute(entry);
-                f(
-                    args[0], args[1], args[2], args[3], args[4], args[5], args[6],
-                )
-            }
-            _ => {
-                let f: unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64 =
-                    std::mem::transmute(entry);
-                f(
-                    args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
-                )
-            }
+            6 => std::mem::transmute::<
+                usize,
+                unsafe extern "C" fn(i64, i64, i64, i64, i64, i64) -> $ret,
+            >(entry)(args[0], args[1], args[2], args[3], args[4], args[5]),
+            7 => std::mem::transmute::<
+                usize,
+                unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> $ret,
+            >(entry)(
+                args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+            ),
+            // `argc` is checked against MAX_TASK_ARGS (8) when the task is created.
+            _ => std::mem::transmute::<
+                usize,
+                unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> $ret,
+            >(entry)(
+                args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
+            ),
         }
-    }
+    }};
+}
+
+fn invoke_plain(entry: usize, argc: u8, args: &[i64; MAX_TASK_ARGS]) -> i64 {
+    unsafe { invoke_by_arity!(i64, entry, argc, args) }
 }
 
 fn invoke_wide(entry: usize, argc: u8, args: &[i64; MAX_TASK_ARGS]) -> i128 {
-    unsafe {
-        match argc {
-            0 => {
-                let f: unsafe extern "C" fn() -> i128 = std::mem::transmute(entry);
-                f()
-            }
-            1 => {
-                let f: unsafe extern "C" fn(i64) -> i128 = std::mem::transmute(entry);
-                f(args[0])
-            }
-            2 => {
-                let f: unsafe extern "C" fn(i64, i64) -> i128 = std::mem::transmute(entry);
-                f(args[0], args[1])
-            }
-            3 => {
-                let f: unsafe extern "C" fn(i64, i64, i64) -> i128 = std::mem::transmute(entry);
-                f(args[0], args[1], args[2])
-            }
-            4 => {
-                let f: unsafe extern "C" fn(i64, i64, i64, i64) -> i128 = std::mem::transmute(entry);
-                f(args[0], args[1], args[2], args[3])
-            }
-            _ => {
-                // Cap wide multi-arg at 4 for simplicity; extend if needed.
-                let f: unsafe extern "C" fn(i64, i64, i64, i64) -> i128 = std::mem::transmute(entry);
-                f(args[0], args[1], args[2], args[3])
-            }
-        }
-    }
+    unsafe { invoke_by_arity!(i128, entry, argc, args) }
 }
 
 pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
@@ -474,11 +451,18 @@ pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
         Err(_) => TaskState::Failed,
     };
     crate::scope::unpin_foreign(&pinned);
+    // The body is done: release what the spawner's side kept alive for it.
+    crate::scope::unpin_task(&inner.pins);
     {
         let mut st = inner.state.lock().expect("task state");
         *st = result;
         inner.done.notify_all();
     }
+    // `LIVE` only exists so a JIT run can wait for unfinished tasks: a finished one
+    // (joined or not) has no reason to stay for the life of the process.
+    LIVE.lock()
+        .expect("live tasks")
+        .retain(|t| !Arc::ptr_eq(t, inner));
 }
 
 pub(crate) type SharedTask = Arc<TaskInner>;
@@ -520,6 +504,53 @@ mod tests {
         let w = unsafe { echo_runtime_task_join_wide(h) };
         assert_eq!((w >> 64) as i64, 1);
         assert_eq!(w as i64, 99);
+    }
+
+    unsafe extern "C" fn wide_sum5(a: i64, b: i64, c: i64, d: i64, e: i64) -> i128 {
+        i128::from(a + b * 10 + c * 100 + d * 1000 + e * 10_000)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "C" fn wide_sum8(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+    ) -> i128 {
+        i128::from(a + b * 10 + c * 100 + d * 1000 + e * 10_000 + f * 100_000)
+            + i128::from(g * 1_000_000 + h * 10_000_000)
+    }
+
+    /// A result/option-shaped (wide) task takes up to eight arguments: arities above 4
+    /// used to be called with four.
+    #[test]
+    fn wide_tasks_take_up_to_eight_arguments() {
+        let e5 = wide_sum5 as unsafe extern "C" fn(i64, i64, i64, i64, i64) -> i128 as usize as i64;
+        let h5 = unsafe { echo_runtime_task_spawn_args(e5, 1, 5, 1, 2, 3, 4, 5, 0, 0, 0) };
+        assert_eq!(unsafe { echo_runtime_task_join_wide(h5) }, 54_321);
+        let e8 = wide_sum8 as unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i128
+            as usize as i64;
+        let h8 = unsafe { echo_runtime_task_spawn_args(e8, 2, 8, 1, 2, 3, 4, 5, 6, 7, 8) };
+        assert_eq!(unsafe { echo_runtime_task_join_wide(h8) }, 87_654_321);
+    }
+
+    /// Finished tasks leave `LIVE`, which only exists to wait for unfinished ones: it
+    /// must not grow by one entry per spawned task for the life of the process.
+    #[test]
+    fn finished_tasks_leave_the_live_list() {
+        let entry = forty_two as unsafe extern "C" fn() -> i64 as usize as i64;
+        for _ in 0..50 {
+            let h = unsafe { echo_runtime_task_spawn_entry(entry, 0) };
+            assert_eq!(unsafe { echo_runtime_task_join(h) }, 42);
+        }
+        // Other tests spawn concurrently, so allow in-flight tasks; 50 finished ones
+        // must not all still be listed.
+        let listed = LIVE.lock().expect("live tasks").len();
+        assert!(listed < 25, "{listed} finished tasks still listed");
     }
 
     #[test]

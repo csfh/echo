@@ -238,11 +238,23 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   *innermost* frame with it, the callee's own. Moving `g` there freed the
   caller's value at the callee's exit. Demotion (an inward promote) is therefore
   never performed at runtime: values stay with their older owner.
-- **Foreign pins for tasks.** A task body runs on a worker whose scope state
-  knows nothing about the spawner's values. `run_task_inner` pins the captured
-  arguments and everything reachable from them as *foreign* for the run: no
-  frame of the worker adopts, moves or frees them. Values the thread already
-  owns (a task run inline on the spawning thread) are left alone.
+- **Task pins (spawner side).** Tasks share their captures by reference and
+  outlive the call that spawned them. `new_task` pins the arguments and the whole
+  graph reachable from them in a global pin-count table (`pin_for_task`, a walk
+  with its own visited set), and `physical_free` — the one place anything is
+  freed — turns a release of a pinned handle into an *orphan*; the last
+  `unpin_task`, run by the worker when the body is done (also after a panic),
+  frees orphans. This covers functions that return the task handle and per-iteration
+  spawns that are never joined in the spawning frame (`http.serve`).
+- **Foreign pins for tasks (worker side).** A task body runs on a worker whose
+  scope state knows nothing about the spawner's values. `run_task_inner` pins the
+  captured arguments and everything reachable from them as *foreign* for the run:
+  no frame of the worker adopts, moves or frees them (a walk with its own visited
+  set, so it never writes the spawner's headers).
+- **Graph epochs are global and atomic.** Walks mark `HeapHeader::promotion_epoch`
+  to avoid revisiting nodes. A walk on one thread can cross values another thread
+  also walks, so epochs come from one global counter and the mark is one atomic
+  swap.
 
 The invariant these rely on: **every live managed allocation reachable from an
 owned one is itself owned (by that frame or an older one), or is pinned
@@ -257,9 +269,11 @@ a stale tombstone otherwise.
 
 **Known gaps (follow-ups, not yet fixed):**
 
-- The *spawner's* frame can free a value passed to a task before an unjoined
-  task has read it (pins protect the worker side only). Spawn and join in the
-  same frame is fine.
+- A value stored into a container a task captured, *after* the spawn, is not
+  pinned (only what was reachable at spawn time is).
+- Interleaved walks on different threads over the same shared graph can still
+  re-visit a node (each walk's mark may be overwritten by the other's epoch); this
+  costs work, never correctness.
 - A worker-local value stored into a captured container is leaked (pinned), not
   freed.
 - Allocations made on another thread are unowned from this thread's point of

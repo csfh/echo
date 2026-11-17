@@ -1,0 +1,13 @@
+; `+ module.f(args)` schedules the imported function itself with its arguments evaluated now, in the
+; spawning scope (they used to arrive as 0 inside a closed thunk).
+/ std/io
+/ std/str
+/ std/list
+
+$ xs = [5, 6, 7, 8]
++ a = list.len(xs)
++ b = str.repeat("ab", 3)
+- n = a
+- r = b
+io.print(str.from_int(n))
+io.print(r)

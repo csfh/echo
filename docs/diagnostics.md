@@ -24,6 +24,7 @@ boundaries. CLI and LSP format; they do not invent analysis categories.
 
 | Code | Severity | Summary | Emitting layer |
 |------|----------|---------|----------------|
+| `sem-task-call` | error | A spawned expression that is not `f(args)` or `module.f(args)` (it would run as a closed body that cannot see the names it mentions) | semantics (`echo_semantics`) |
 | `cg-method` | error | A method call on a receiver whose `%` type is known, where the type has neither a method nor a function-valued field of that name | MIR lowering (`echo_mir`) |
 
 ## Open questions

@@ -1,0 +1,83 @@
+; http.serve shape: an accept loop spawns a task per connection and moves on. The loop iteration that owns
+; the connection `c` ends right after the spawn, while the handler task still writes to it (the handlers
+; are only joined once the loop is done). Every client must still get its reply.
+/ std/io
+/ std/str
+/ std/bytes
+/ std/time
+/ std/net/tcp
+
+$ handle = (c) {
+    c.write("pong")
+    c.close()
+    ^ 0
+}
+
+$ serve_n = (lis, n) {
+    $ handlers = []
+    ~ i = 0
+    * i < n {
+        $ c = tcp.accept(lis)
+        ? c.handle != 0 {
+            + h = handle(c)
+            ~ handlers[] = h
+        }
+        ~ i = i + 1
+    }
+    * t : handlers {
+        - t
+    }
+    ^ n
+}
+
+$ ask = (addr) {
+    $ client = tcp.connect(addr)
+    ? client.handle == 0 {
+        ^ 0
+    }
+    tcp.write(client, "ping")
+    ~ raw = tcp.read(client, 64)
+    ~ tries = 0
+    * bytes.len(raw) == 0 {
+        ? tries >= 400 {
+            tcp.close(client)
+            ^ 0
+        }
+        time.sleep_ms(5)
+        ~ raw = tcp.read(client, 64)
+        ~ tries = tries + 1
+    }
+    $ text = str.from_bytes(raw)
+    tcp.close(client)
+    ? text == "pong" {
+        ^ 1
+    }
+    ^ 0
+}
+
+$ ask_n = (addr, n) {
+    ~ good = 0
+    ~ k = 0
+    * k < n {
+        ~ good = good + ask(addr)
+        ~ k = k + 1
+    }
+    ^ good
+}
+
+$ addr = "127.0.0.1:18099"
+$ lis = tcp.listen(addr)
+? lis.handle == 0 {
+    io.print("skip")
+    ^
+}
+
++ clients = () [addr] {
+    ^ ask_n(addr, 6)
+}
+
+$ served = serve_n(lis, 6)
+- good = clients
+io.print(str.from_int(served))
+io.print(str.from_int(good))
+tcp.close(lis)

@@ -2618,9 +2618,25 @@ fn lower_stmt(
             if mir_args.len() != args.len() {
                 return None;
             }
+            // `module.fn`: schedule the function in the module that defines it.
+            let (spawn_module, spawn_symbol) = match fn_symbol.split_once('.') {
+                Some((import, name)) => {
+                    let Some(root) = imports.get(import) else {
+                        diags.push(
+                            Diagnostic::error(format!(
+                                "spawned call `{fn_symbol}`: `{import}` is not an imported module"
+                            ))
+                            .with_code("cg-task"),
+                        );
+                        return None;
+                    };
+                    (resolve_export_file(fn_shapes, root, name), name.to_string())
+                }
+                None => (module_path.to_path_buf(), fn_symbol.clone()),
+            };
             Some(MirStmt::TaskSpawnFn {
-                module_path: module_path.to_path_buf(),
-                fn_symbol: fn_symbol.clone(),
+                module_path: spawn_module,
+                fn_symbol: spawn_symbol,
                 args: mir_args,
                 bind: bind.clone(),
             })

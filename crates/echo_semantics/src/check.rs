@@ -749,6 +749,31 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                     cx.fn_depth -= 1;
                 }
                 echo_ast::TaskBody::Call(e) => {
+                    // A spawned call schedules a *function* with args evaluated now: `f(args)`
+                    // or `module.f(args)`. Anything else would have to run as a closed body
+                    // that cannot see the names it mentions, so it is rejected.
+                    let supported = match e {
+                        echo_ast::Expr::Call { callee, .. } => match callee.as_ref() {
+                            echo_ast::Expr::Name(_) => true,
+                            echo_ast::Expr::Field { base, .. } => match base.as_ref() {
+                                echo_ast::Expr::Name(m) => cx
+                                    .lookup(&m.name)
+                                    .is_some_and(|b| b.kind == BindingKind::Module),
+                                _ => false,
+                            },
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if !supported {
+                        cx.error(
+                            "sem-task-call",
+                            "a spawned call must be `f(args)` or `module.f(args)`; for anything else \
+                             use a closure: `+ () [names] { ... }`"
+                                .to_string(),
+                            s.span,
+                        );
+                    }
                     if let echo_ast::Expr::Call { args, .. } = e {
                         if args.len() > 8 {
                             cx.error(

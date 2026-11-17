@@ -56,21 +56,39 @@ is not.
 7. **Ret shapes:** task entries carry shape 0/1/2 (plain/result/option); join
    returns packed **i128** for tagged shapes so `|` match works on `- name =`.
 
-8. **Pass data into tasks** with **`+ f(args)`** or **`+ () [caps] { }`**.
+8. **Pass data into tasks** with **`+ f(args)`**, **`+ module.f(args)`** or
+   **`+ () [caps] { }`**. The call forms schedule the function itself with the
+   args evaluated at spawn; any other spawned expression (`+ obj.method()`, ...)
+   is `sem-task-call`. Use a closure instead.
    Capture names must be bound (`sem-task-capture` if not). Captures are
    **by reference** (shared heap handle identity; no deep clone).
-   **Arity cap:** at most **8** args or captures (runtime `MAX_TASK_ARGS`).
+   **Arity cap:** at most **8** args or captures (runtime `MAX_TASK_ARGS`),
+   for plain and for result/option-shaped tasks alike.
+
+   **Lifetime:** every argument or capture, and everything reachable from it,
+   stays alive until the task body has finished, however the spawning frame ends
+   (a function that returns the task handle, a loop iteration that spawns a task
+   per connection and moves on). The runtime pins the reachable graph at spawn and
+   frees values the spawner let go of when the last pin goes (`docs/memory.md`).
+   A value stored into a captured container *after* the spawn is not pinned.
 
 9. **Diagnostics (v0)**
    | Code | When |
    |------|------|
    | `sem-task-capture` | Capture name unbound |
    | `sem-task-arity` | More than 8 captures |
+   | `sem-task-call` | Spawned expression is not `f(args)` / `module.f(args)` |
    | `cg-task` | Codegen: unknown body, >8 args, bad join |
 
 10. **No task cancel.** Tasks run to completion (or process exit). Long-running
     `http.serve` may leave connection tasks unjoined until the process ends;
     there is no cancel/nursery API.
+
+    **Open contradiction (not resolved here):** decision 2 makes an unjoined `+`
+    an error at process end (exit status != 0), while `http.serve` is built on
+    fire-and-forget per-connection tasks and this decision accepts that. Which
+    rule wins is a language decision; the runtime currently reports unjoined tasks
+    at process end and exits non-zero.
 
 ## Consequences
 

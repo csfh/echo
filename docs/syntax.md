@@ -95,6 +95,10 @@ Inside the block:
   the outer binding.
 - Names become parameters of the task body (closed to other outer names).
 - **Max 8** captures or call args (v0 ABI); more → `sem-task-arity` / `cg-task`.
+- Captures and args **live until the task completes**, even if the spawning
+  function or loop iteration has already returned.
+- `+ f(args)` and `+ module.f(args)` schedule the function with its args evaluated
+  at spawn. Any other spawned expression is `sem-task-call` (use `+ () [names] { … }`).
 
 **Join rules**
 

@@ -813,7 +813,29 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                             };
                         }
                     }
-                    // Fallback: zero-arg thunk that evaluates the call expression.
+                    // `+ module.f(args)` — a function of an imported module. Same as a plain
+                    // name: the function is scheduled itself and the args are evaluated now,
+                    // in the spawning scope. MIR resolves the qualified name to the defining
+                    // module.
+                    if let Expr::Call { callee, args, .. } = e {
+                        if let Expr::Field { base, field, .. } = callee.as_ref() {
+                            if let Expr::Name(m) = base.as_ref() {
+                                if cx.import_modules.contains(&m.name) {
+                                    let arg_hir: Vec<HirExpr> =
+                                        args.iter().map(|a| lower_expr(a, cx)).collect();
+                                    return HirStmt::TaskSpawnFn {
+                                        fn_symbol: format!("{}.{}", m.name, field.name),
+                                        args: arg_hir,
+                                        bind: s.bind.as_ref().map(|i| i.name.clone()),
+                                        span: s.span,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    // Fallback: zero-arg thunk that evaluates the call expression. It is a
+                    // closed body, so it must not mention outer names (the checker rejects
+                    // spawned calls that could).
                     let symbol = cx.alloc_nested_symbol();
                     let call = lower_expr(e, cx);
                     let ret_span = e.span();
@@ -1447,6 +1469,30 @@ mod tests {
         for name in ["via_import", "via_local", "chained", "__m_holder_build"] {
             assert_eq!(without.get(name), Some(&Vec::new()), "{name}: {without:?}");
         }
+    }
+
+    /// `+ module.f(args)` schedules the imported function itself, with the arguments
+    /// lowered in the spawning scope (not wrapped in a closed zero-argument thunk).
+    #[test]
+    fn spawned_module_call_is_a_spawn_of_the_function_with_its_args() {
+        let mut map = SourceMap::new();
+        let id = map.add("t.echo", "$ xs = [1]\n+ t = other.len(xs)\n- n = t\n");
+        let parsed = parse(map.get(id).unwrap());
+        let file = parsed.file.expect("ast");
+        let names: HashSet<String> = ["other".to_string()].into_iter().collect();
+        let hir = lower_file(&file, &names);
+        let spawn = hir
+            .entry
+            .iter()
+            .find_map(|s| match s {
+                HirStmt::TaskSpawnFn { fn_symbol, args, .. } => Some((fn_symbol, args)),
+                _ => None,
+            })
+            .expect("a TaskSpawnFn");
+        assert_eq!(spawn.0, "other.len");
+        assert_eq!(spawn.1.len(), 1);
+        assert!(matches!(&spawn.1[0].kind, HirExprKind::Name(n) if n == "xs"));
+        assert!(hir.bodies.is_empty(), "no thunk body for a qualified spawn");
     }
 
     #[test]
