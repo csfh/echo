@@ -343,6 +343,70 @@ test.it("len_has_remove", () {
     test.true(t.is_empty())
 })
 
+; Integers that happen to look like heap pointers (8-aligned, >= 4096, e.g. 1 << 40)
+; are plain keys: they must never be dereferenced.
+test.it("large_aligned_int_keys", () {
+    $ t = make()
+    t.put(1099511627776, 1)
+    t.put(4611686018427387904, 2)
+    t.put(0 - 4611686018427387904, 3)
+    t.put(1099511627777, 4)
+    test.eq(t.len(), 4)
+    | t.get(1099511627776) {
+        $ v {
+            test.eq(v, 1)
+        }
+        : {
+            test.fail("missing 2^40")
+        }
+    }
+    | t.get(4611686018427387904) {
+        $ v {
+            test.eq(v, 2)
+        }
+        : {
+            test.fail("missing 2^62")
+        }
+    }
+    | t.get(0 - 4611686018427387904) {
+        $ v {
+            test.eq(v, 3)
+        }
+        : {
+            test.fail("missing -2^62")
+        }
+    }
+    test.true(t.has(1099511627777))
+    test.false(t.has(1099511627784))
+})
+
+; Many pointer-like integer keys force chains with two different large keys in the
+; same bucket: key equality must not dereference them either.
+test.it("many_large_aligned_int_keys_share_chains", () {
+    $ t = make()
+    ~ i = 1
+    * i < 300 {
+        t.put(i * 1099511627776, i)
+        ~ i = i + 1
+    }
+    test.eq(t.len(), 299)
+    ~ sum = 0
+    ~ j = 1
+    * j < 300 {
+        | t.get(j * 1099511627776) {
+            $ v {
+                ~ sum = sum + v
+            }
+            : {
+                test.fail("missing large key")
+            }
+        }
+        ~ j = j + 1
+    }
+    test.eq(sum, 44850)
+    test.false(t.has(1099511627776 + 8))
+})
+
 test.it("bucket_stable", () {
     $ t = make()
     $ a = t.bucket_index(99)
