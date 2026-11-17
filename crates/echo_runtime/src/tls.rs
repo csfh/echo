@@ -285,6 +285,39 @@ pub extern "C" fn echo_runtime_tls_read(stream: i64, limit: i64) -> i64 {
     }
 }
 
+/// `tls_read_all(stream, max) -> bytes`: everything the peer sends until it closes, at most `max`
+/// bytes (`tls_read` returns whatever has arrived, any prefix). A failed read ends the stream;
+/// what was read so far is returned (empty on an invalid handle).
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_runtime_tls_read_all(stream: i64, max: i64) -> i64 {
+    let max = max.max(0) as usize;
+    let mut out: Vec<u8> = Vec::new();
+    if stream != 0 && max > 0 {
+        unsafe {
+            if let Some(h) = header_at(stream)
+                && (*h).kind == KIND_TLS_STREAM
+                && let Some(inner) = (*(stream as *mut EchoTlsStream)).inner.as_mut()
+            {
+                let mut chunk = vec![0u8; max.clamp(1, 64 * 1024)];
+                while out.len() < max {
+                    let want = chunk.len().min(max - out.len());
+                    let n = match inner {
+                        TlsInner::Client(s) => s.read(&mut chunk[..want]),
+                        TlsInner::Server(s) => s.read(&mut chunk[..want]),
+                    };
+                    match n {
+                        Ok(0) => break,
+                        Ok(n) => out.extend_from_slice(&chunk[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    }
+    bytes_to_handle(out)
+}
+
 /// `tls_write(stream, data) -> 0 ok, -1 fail`. data is string or bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn echo_runtime_tls_write(stream: i64, data: i64) -> i64 {
@@ -392,6 +425,18 @@ mod tests {
             }
         }
         panic!("missing TLS fixture {name}");
+    }
+
+    /// `tls_read_all` on anything that is not a live TLS stream is an empty byte string.
+    #[test]
+    fn tls_read_all_on_a_non_stream_is_empty() {
+        let list = crate::echo_runtime_list_new();
+        for v in [0i64, 4096, 10_000, 1 << 40, -8, i64::MAX, list] {
+            for max in [64i64, 0, -1] {
+                let got = crate::bytes_data(echo_runtime_tls_read_all(v, max));
+                assert_eq!(got.unwrap_or_default(), Vec::<u8>::new(), "value {v} max {max}");
+            }
+        }
     }
 
     #[test]

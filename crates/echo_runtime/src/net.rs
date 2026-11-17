@@ -231,64 +231,99 @@ pub unsafe extern "C" fn echo_runtime_tcp_connect(addr: i64) -> i64 {
     crate::heap_to_handle(h)
 }
 
-/// `tcp_read(stream, limit) -> bytes handle` (empty on failure / EOF).
-///
-/// # Safety
-/// `stream` is 0 or a tcp stream handle.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn echo_runtime_tcp_read(stream: i64, limit: i64) -> i64 {
-    if stream == 0 || limit <= 0 {
-        return bytes_to_handle(Vec::new());
-    }
-    let Some(h) = (unsafe { header_at(stream) }) else {
-        return bytes_to_handle(Vec::new());
-    };
-    if unsafe { (*h).kind } != KIND_TCP_STREAM {
-        return bytes_to_handle(Vec::new());
-    }
-    let st = unsafe { &mut *(stream as *mut EchoTcpStream) };
-    let lim = (limit as usize).min(16 * 1024 * 1024);
-    let mut buf = vec![0u8; lim];
+/// Blocking receive into `buf` (parks on the scheduler while nothing has arrived). Returns the
+/// number of bytes read; 0 means EOF, a closed stream or a failed read (never "nothing yet").
+fn tcp_recv(st: &mut EchoTcpStream, buf: &mut [u8]) -> usize {
     loop {
         let Some(ref mut s) = st.inner else {
-            return bytes_to_handle(Vec::new());
+            return 0;
         };
-        match s.read(&mut buf) {
-            Ok(0) => return bytes_to_handle(Vec::new()),
-            Ok(n) => {
-                buf.truncate(n);
-                return bytes_to_handle(buf);
-            }
+        match s.read(buf) {
+            Ok(n) => return n,
             Err(e) if would_block(&e) => {
                 let raw = s.as_io_raw();
                 let tok = crate::sched::arm_fd(raw, true, false);
                 // Retry after arm (edge race).
                 let Some(ref mut s2) = st.inner else {
                     crate::sched::disarm_fd(tok, raw);
-                    return bytes_to_handle(Vec::new());
+                    return 0;
                 };
-                match s2.read(&mut buf) {
-                    Ok(0) => {
-                        crate::sched::disarm_fd(tok, raw);
-                        return bytes_to_handle(Vec::new());
-                    }
+                match s2.read(buf) {
                     Ok(n) => {
                         crate::sched::disarm_fd(tok, raw);
-                        buf.truncate(n);
-                        return bytes_to_handle(buf);
+                        return n;
                     }
                     Err(e2) if would_block(&e2) => {
                         crate::sched::wait_fd(tok, raw);
                     }
                     Err(_) => {
                         crate::sched::disarm_fd(tok, raw);
-                        return bytes_to_handle(Vec::new());
+                        return 0;
                     }
                 }
             }
-            Err(_) => return bytes_to_handle(Vec::new()),
+            Err(_) => return 0,
         }
     }
+}
+
+/// The tcp stream behind `stream`, or `None` when it is not a live tcp stream handle.
+///
+/// # Safety
+/// `stream` is any value; it is verified against the handle registry first.
+unsafe fn tcp_stream_mut<'a>(stream: i64) -> Option<&'a mut EchoTcpStream> {
+    if stream == 0 {
+        return None;
+    }
+    let h = unsafe { header_at(stream) }?;
+    if unsafe { (*h).kind } != KIND_TCP_STREAM {
+        return None;
+    }
+    Some(unsafe { &mut *(stream as *mut EchoTcpStream) })
+}
+
+/// `tcp_read(stream, limit) -> bytes handle`: whatever has arrived, at most `limit` bytes (any
+/// prefix of what the peer sent). Empty on failure / EOF.
+///
+/// # Safety
+/// `stream` is 0 or a tcp stream handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn echo_runtime_tcp_read(stream: i64, limit: i64) -> i64 {
+    if limit <= 0 {
+        return bytes_to_handle(Vec::new());
+    }
+    let Some(st) = (unsafe { tcp_stream_mut(stream) }) else {
+        return bytes_to_handle(Vec::new());
+    };
+    let lim = (limit as usize).min(16 * 1024 * 1024);
+    let mut buf = vec![0u8; lim];
+    let n = tcp_recv(st, &mut buf);
+    buf.truncate(n);
+    bytes_to_handle(buf)
+}
+
+/// `tcp_read_all(stream, max) -> bytes handle`: everything the peer sends until it closes (EOF),
+/// at most `max` bytes. Empty on failure.
+///
+/// # Safety
+/// `stream` is 0 or a tcp stream handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn echo_runtime_tcp_read_all(stream: i64, max: i64) -> i64 {
+    let Some(st) = (unsafe { tcp_stream_mut(stream) }) else {
+        return bytes_to_handle(Vec::new());
+    };
+    let max = max.max(0) as usize;
+    let mut out: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; max.clamp(1, 64 * 1024)];
+    while out.len() < max {
+        let want = chunk.len().min(max - out.len());
+        let n = tcp_recv(st, &mut chunk[..want]);
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+    bytes_to_handle(out)
 }
 
 /// `tcp_write(stream, data) -> bytes written` (−1 on failure).
@@ -602,6 +637,113 @@ mod tests {
         let bytes = bytes_data(got).unwrap_or_default();
         assert_eq!(bytes, b"ping");
 
+        unsafe {
+            echo_runtime_tcp_close(client);
+            echo_runtime_tcp_close(server);
+            echo_runtime_tcp_close(lis);
+        }
+    }
+
+    /// A connected pair: (client, server) stream handles plus the listener.
+    fn tcp_pair(addr: &str) -> Option<(i64, i64, i64)> {
+        let a = unsafe { echo_runtime_string_from_utf8(addr.as_ptr(), addr.len()) };
+        let lis = unsafe { echo_runtime_tcp_listen(a) };
+        if lis == 0 {
+            return None;
+        }
+        let accept_thr = thread::spawn(move || unsafe { echo_runtime_tcp_accept(lis) });
+        thread::sleep(Duration::from_millis(20));
+        let client = unsafe { echo_runtime_tcp_connect(a) };
+        assert_ne!(client, 0, "connect");
+        let acc = accept_thr.join().expect("accept thr");
+        let conn_k = b"conn";
+        let server = unsafe { crate::echo_runtime_struct_get(acc, conn_k.as_ptr(), conn_k.len()) };
+        assert_ne!(server, 0, "accept conn");
+        Some((client, server, lis))
+    }
+
+    fn send(stream: i64, text: &[u8]) {
+        let data = unsafe { echo_runtime_string_from_utf8(text.as_ptr(), text.len()) };
+        assert_eq!(unsafe { echo_runtime_tcp_write(stream, data) }, text.len() as i64);
+    }
+
+    #[test]
+    fn tcp_read_all_reads_to_eof_across_separate_writes() {
+        let Some((client, server, lis)) = tcp_pair("127.0.0.1:39891") else {
+            return;
+        };
+        let writer = thread::spawn(move || {
+            for piece in [&b"one "[..], b"two ", b"three"] {
+                send(server, piece);
+                thread::sleep(Duration::from_millis(40));
+            }
+            unsafe { echo_runtime_tcp_close(server) };
+        });
+        // `tcp_read` is whatever has arrived: the first piece only.
+        let first = bytes_data(unsafe { echo_runtime_tcp_read(client, 64) }).unwrap_or_default();
+        assert_eq!(first, b"one ");
+        let rest = bytes_data(unsafe { echo_runtime_tcp_read_all(client, 64) }).unwrap_or_default();
+        assert_eq!(rest, b"two three");
+        writer.join().expect("writer");
+        // The peer is gone: EOF again, immediately.
+        let eof = bytes_data(unsafe { echo_runtime_tcp_read_all(client, 64) }).unwrap_or_default();
+        assert!(eof.is_empty());
+        unsafe {
+            echo_runtime_tcp_close(client);
+            echo_runtime_tcp_close(lis);
+        }
+    }
+
+    #[test]
+    fn tcp_read_all_honours_max_and_large_bodies() {
+        let Some((client, server, lis)) = tcp_pair("127.0.0.1:39892") else {
+            return;
+        };
+        // 1 MiB: many 64 KiB reads; exact byte count and content survive.
+        let body: Vec<u8> = (0..1_048_576u32).map(|i| (i % 251) as u8).collect();
+        let sent = body.clone();
+        let writer = thread::spawn(move || {
+            let h = bytes_to_handle(sent);
+            assert_eq!(unsafe { echo_runtime_tcp_write(server, h) }, 1_048_576);
+            unsafe { echo_runtime_tcp_close(server) };
+        });
+        let got = bytes_data(unsafe { echo_runtime_tcp_read_all(client, 1 << 30) }).unwrap_or_default();
+        writer.join().expect("writer");
+        assert_eq!(got.len(), body.len());
+        assert!(got == body, "content differs");
+        unsafe {
+            echo_runtime_tcp_close(client);
+            echo_runtime_tcp_close(lis);
+        }
+
+        // `max` is exact: never reads (or returns) more than asked.
+        let Some((c2, s2, l2)) = tcp_pair("127.0.0.1:39893") else {
+            return;
+        };
+        send(s2, b"0123456789");
+        let four = bytes_data(unsafe { echo_runtime_tcp_read_all(c2, 4) }).unwrap_or_default();
+        assert_eq!(four, b"0123");
+        let rest = bytes_data(unsafe { echo_runtime_tcp_read(c2, 64) }).unwrap_or_default();
+        assert_eq!(rest, b"456789", "bytes past max stay on the socket");
+        unsafe {
+            echo_runtime_tcp_close(s2);
+            echo_runtime_tcp_close(c2);
+            echo_runtime_tcp_close(l2);
+        }
+    }
+
+    #[test]
+    fn tcp_read_all_on_a_non_stream_is_empty() {
+        for v in [0i64, 4096, 10_000, 1 << 40, -8, i64::MAX] {
+            let got = bytes_data(unsafe { echo_runtime_tcp_read_all(v, 64) });
+            assert_eq!(got.unwrap_or_default(), Vec::<u8>::new(), "value {v}");
+        }
+        let (client, server, lis) = match tcp_pair("127.0.0.1:39894") {
+            Some(t) => t,
+            None => return,
+        };
+        assert_eq!(bytes_data(unsafe { echo_runtime_tcp_read_all(client, 0) }).unwrap_or_default().len(), 0);
+        assert_eq!(bytes_data(unsafe { echo_runtime_tcp_read_all(client, -5) }).unwrap_or_default().len(), 0);
         unsafe {
             echo_runtime_tcp_close(client);
             echo_runtime_tcp_close(server);

@@ -13,6 +13,11 @@
         ^ runtime.tcp_read(.handle, limit)
     }
 
+    ; Everything until the peer closes, at most `max` bytes (`read` may return a prefix).
+    $ read_all = (max) {
+        ^ runtime.tcp_read_all(.handle, max)
+    }
+
     $ write = (data) {
         ^ runtime.tcp_write(.handle, data)
     }

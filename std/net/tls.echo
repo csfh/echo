@@ -48,6 +48,11 @@
         ^ runtime.tls_read(.handle, limit)
     }
 
+    ; Everything until the peer closes, at most `max` bytes (`read` may return a prefix).
+    $ read_all = (max) {
+        ^ runtime.tls_read_all(.handle, max)
+    }
+
     $ write = (data) {
         ^ runtime.tls_write(.handle, data)
     }
@@ -98,6 +103,12 @@ $ read = (c, limit) {
     ^ runtime.tls_read(c.handle, limit)
 }
 
+; read_all(c, max) -> bytes: everything the peer sends until it closes, at most `max`
+; bytes (`read` may return any prefix). A failed read ends the stream.
+$ read_all = (c, max) {
+    ^ runtime.tls_read_all(c.handle, max)
+}
+
 $ write = (c, data) {
     ^ runtime.tls_write(c.handle, data)
 }
@@ -127,4 +138,4 @@ test.it("connect_refused", () {
     test.false(c.open)
 })
 
-\ listener, conn, listen, accept, connect, read, write, close, close_listener, load_pem
+\ listener, conn, listen, accept, connect, read, read_all, write, close, close_listener, load_pem

@@ -57,10 +57,10 @@ use echo_codegen_abi::{
     RT_STRUCT_NEW_NAMED, RT_STRUCT_SET, RT_STRUCT_TYPE_IS, RT_TASK_BLOCK, RT_TASK_BLOCK_WIDE,
     RT_TASK_CHECK_JOINED, RT_TASK_JOIN, RT_TASK_JOIN_WIDE, RT_TASK_SHAPE, RT_TASK_SPAWN_ARGS,
     RT_TASK_SPAWN_ENTRY, RT_TCP_ACCEPT, RT_TCP_CLOSE, RT_TCP_CONNECT, RT_TCP_LISTEN, RT_TCP_READ,
-    RT_TCP_WRITE, RT_TEST_BENCH_REGISTER, RT_TEST_FAIL, RT_TEST_FINISH, RT_TEST_REGISTER,
+    RT_TCP_READ_ALL, RT_TCP_WRITE, RT_TEST_BENCH_REGISTER, RT_TEST_FAIL, RT_TEST_FINISH, RT_TEST_REGISTER,
     RT_TIME_FORMAT, RT_TIME_PARSE, RT_TLS_ACCEPT, RT_TLS_CLOSE, RT_TLS_CLOSE_LISTENER,
-    RT_TLS_CONNECT, RT_TLS_LISTEN, RT_TLS_READ, RT_TLS_WRITE, RT_UDP_BIND, RT_UDP_CLOSE,
-    RT_UDP_RECV_FROM, RT_UDP_SEND_TO, RT_UNIX_ACCEPT, RT_UNIX_CLOSE, RT_UNIX_CONNECT,
+    RT_TLS_CONNECT, RT_TLS_LISTEN, RT_TLS_READ, RT_TLS_READ_ALL, RT_TLS_WRITE, RT_UDP_BIND,
+    RT_UDP_CLOSE, RT_UDP_RECV_FROM, RT_UDP_SEND_TO, RT_UNIX_ACCEPT, RT_UNIX_CLOSE, RT_UNIX_CONNECT,
     RT_UNIX_LISTEN, RT_UNIX_READ, RT_UNIX_WRITE, RT_URL_PARSE, RT_UTF8_DECODE, RT_UTF8_VALID,
     RT_ZIP_PACK, RT_ZIP_UNPACK_FIRST,
 };
@@ -280,6 +280,7 @@ pub fn emit_llvm_with(prog: &MirProgram, opt: OptLevel) -> EmitResult {
         RT_FS_SYMLINK,
         RT_PROCESS_RUN_CAPTURE,
         RT_TLS_READ,
+        RT_TLS_READ_ALL,
         RT_TLS_WRITE,
         RT_TIME_FORMAT,
         RT_TIME_PARSE,
@@ -391,6 +392,7 @@ pub fn emit_llvm_with(prog: &MirProgram, opt: OptLevel) -> EmitResult {
     module.add_function(RT_UDP_CLOSE, rt1_void, None);
     let rt2 = i64t.fn_type(&[i64t.into(), i64t.into()], false);
     module.add_function(RT_TCP_READ, rt2, None);
+    module.add_function(RT_TCP_READ_ALL, rt2, None);
     module.add_function(RT_TCP_WRITE, rt2, None);
     module.add_function(RT_UDP_RECV_FROM, rt2, None);
     let rt3 = i64t.fn_type(&[i64t.into(), i64t.into(), i64t.into()], false);
@@ -1339,6 +1341,12 @@ pub fn run_jit_ir_with(ir: &str, opt: OptLevel) -> Result<i64, String> {
     map_runtime_symbol(
         &module,
         &ee,
+        RT_TLS_READ_ALL,
+        echo_runtime_tls_read_all as extern "C" fn(i64, i64) -> i64 as usize,
+    )?;
+    map_runtime_symbol(
+        &module,
+        &ee,
         RT_TLS_WRITE,
         echo_runtime_tls_write as extern "C" fn(i64, i64) -> i64 as usize,
     )?;
@@ -1837,6 +1845,12 @@ pub fn run_jit_ir_with(ir: &str, opt: OptLevel) -> Result<i64, String> {
     map_runtime_symbol(
         &module,
         &ee,
+        RT_TCP_READ_ALL,
+        echo_runtime_tcp_read_all as unsafe extern "C" fn(i64, i64) -> i64 as usize,
+    )?;
+    map_runtime_symbol(
+        &module,
+        &ee,
         RT_TCP_WRITE,
         echo_runtime_tcp_write as unsafe extern "C" fn(i64, i64) -> i64 as usize,
     )?;
@@ -2079,12 +2093,12 @@ use echo_runtime::{
     echo_runtime_task_check_joined, echo_runtime_task_join, echo_runtime_task_join_wide,
     echo_runtime_task_shape, echo_runtime_task_spawn_args, echo_runtime_task_spawn_entry,
     echo_runtime_tcp_accept, echo_runtime_tcp_close, echo_runtime_tcp_connect,
-    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_write,
+    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_read_all, echo_runtime_tcp_write,
     echo_runtime_test_bench_register, echo_runtime_test_fail, echo_runtime_test_finish,
     echo_runtime_test_register, echo_runtime_time_format, echo_runtime_time_parse,
     echo_runtime_tls_accept, echo_runtime_tls_close, echo_runtime_tls_close_listener,
     echo_runtime_tls_connect, echo_runtime_tls_listen, echo_runtime_tls_read,
-    echo_runtime_tls_write, echo_runtime_udp_bind, echo_runtime_udp_close,
+    echo_runtime_tls_read_all, echo_runtime_tls_write, echo_runtime_udp_bind, echo_runtime_udp_close,
     echo_runtime_udp_recv_from, echo_runtime_udp_send_to, echo_runtime_unix_accept,
     echo_runtime_unix_close, echo_runtime_unix_connect, echo_runtime_unix_listen,
     echo_runtime_unix_read, echo_runtime_unix_write, echo_runtime_url_parse,
@@ -4198,6 +4212,7 @@ fn emit_call<'ctx>(
             {
                 1
             } else if native == RT_TCP_READ
+                || native == RT_TCP_READ_ALL
                 || native == RT_TCP_WRITE
                 || native == RT_UDP_RECV_FROM
                 || native == RT_STR_CAT
@@ -4221,6 +4236,7 @@ fn emit_call<'ctx>(
                 || native == RT_STR_SPLIT
                 || native == RT_FS_SYMLINK
                 || native == RT_TLS_READ
+                || native == RT_TLS_READ_ALL
                 || native == RT_TLS_WRITE
                 || native == RT_PROCESS_RUN_CAPTURE
                 || native == RT_TIME_FORMAT

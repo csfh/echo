@@ -7,12 +7,6 @@ file
     seg str
   import
     seg std
-    seg bytes
-  import
-    seg std
-    seg time
-  import
-    seg std
     seg net
     seg tcp
   bind_dollar
@@ -101,51 +95,13 @@ file
             name tcp
           name client
           string_rich
-      bind_tilde
+      bind_dollar
         name raw
         call
-          field read
+          field read_all
             name tcp
           name client
           number 64
-      bind_tilde
-        name tries
-        number 0
-      loop_while
-        binary Eq
-          call
-            field len
-              name bytes
-            name raw
-          number 0
-        if
-          binary GtEq
-            name tries
-            number 400
-          expr_stmt
-            call
-              field close
-                name tcp
-              name client
-          return
-            number 0
-        expr_stmt
-          call
-            field sleep_ms
-              name time
-            number 5
-        bind_tilde
-          name raw
-          call
-            field read
-              name tcp
-            name client
-            number 64
-        bind_tilde
-          name tries
-          binary Add
-            name tries
-            number 1
       bind_dollar
         name text
         call

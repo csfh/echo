@@ -328,6 +328,14 @@ Method type after monomorphic named return / method-return-other-struct is **don
 call site are typed for method resolve (MIR call-site flow). Free shims
 (`tcp.read(c, n)`) remain optional convenience, not required for typing.
 
+**Reading a stream.** `read(c, n)` returns whatever has arrived: at most `n` bytes,
+and any prefix of what the peer sent (an empty result is EOF or a failed read, never
+"nothing yet", since it blocks). A message that ends when the peer closes (an HTTP
+response with `Connection: close`) must be read to EOF: `tcp.read_all(c, max)` /
+`tls.read_all(c, max)` (also `c.read_all(max)`) return everything up to `max` bytes; both
+are one native read-to-EOF (`tcp_read_all` / `tls_read_all`). A protocol with its own
+framing (`handle_connection`: headers, then `Content-Length`) loops over `read` itself.
+
 ## Layout (`std/` tree)
 
 ```text
@@ -434,7 +442,7 @@ Exports must match the `\ ` line in each module. Status of expansive rows is in
 | `std/collections/map` | `map`, `make`, `from_indexed` | suite; keys/values/entries/`to_list` (entries) snapshots |
 | `std/collections/set` | `set`, `make`, `from_list` | suite; `values`/`to_list` members (no `keys`) |
 | `std/collections/queue` | `queue`, `make` (methods `len`, `is_empty`, `push`, `pop`) | suite |
-| `std/net/tcp` | `conn`, `listener`, free `listen`/`connect`/… | — |
+| `std/net/tcp` | `conn`, `listener`, free `listen`/`connect`/`read`/`read_all`/… | e26 `run/net/005` |
 | `std/net/udp` | `socket`, free bind/send/recv/close | — |
 | `std/net/http` (+ request/response/server) | types; `serve`, parse/format, response helpers, `dispatch`, `handle_connection` | `status_reason` |
 | `std/net/dns` | `lookup` | suite |

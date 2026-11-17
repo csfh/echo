@@ -1,0 +1,61 @@
+; `tcp.read` returns whatever has arrived (any prefix of what was sent); `tcp.read_all`
+; keeps reading until the peer closes. The server sends three pieces with pauses between
+; them, so a single read cannot see the whole message.
+/ std/io
+/ std/str
+/ std/time
+/ std/net/tcp
+
+$ addr = "127.0.0.1:18112"
+$ lis = tcp.listen(addr)
+? lis.handle == 0 {
+    io.print("skip")
+    ^
+}
+
++ srv = () [lis] {
+    $ c = tcp.accept(lis)
+    ? c.handle != 0 {
+        tcp.write(c, "one ")
+        time.sleep_ms(60)
+        tcp.write(c, "two ")
+        time.sleep_ms(60)
+        tcp.write(c, "three")
+        tcp.close(c)
+    }
+    ^
+}
+
+$ client = tcp.connect(addr)
+? client.handle != 0 {
+    $ first = tcp.read(client, 64)
+    $ rest = tcp.read_all(client, 64)
+    $ all = str.cat(str.from_bytes(first), str.from_bytes(rest))
+    io.print(all)
+    tcp.close(client)
+}
+
+; max bounds what is buffered: stops once `max` bytes are in.
+$ addr2 = "127.0.0.1:18113"
+$ lis2 = tcp.listen(addr2)
++ srv2 = () [lis2] {
+    $ c = tcp.accept(lis2)
+    ? c.handle != 0 {
+        tcp.write(c, "0123456789")
+        tcp.close(c)
+    }
+    ^
+}
+$ client2 = tcp.connect(addr2)
+? client2.handle != 0 {
+    $ got = tcp.read_all(client2, 4)
+    $ text = str.from_bytes(got)
+    $ n = str.len(text)
+    io.print("capped={n}")
+    tcp.close(client2)
+}
+
+- srv
+- srv2
+tcp.close(lis)
+tcp.close(lis2)
