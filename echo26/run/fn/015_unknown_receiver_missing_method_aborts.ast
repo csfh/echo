@@ -1,0 +1,39 @@
+file
+  import
+    seg std
+    seg io
+  struct counter
+    bind_tilde
+      name n
+      number 0
+  bind_dollar
+    name ask
+    fn
+      param f
+      bind_dollar
+        name v
+        call
+          name f
+      return
+        call
+          field len
+            name v
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  bind_dollar
+    name r
+    call
+      name ask
+      fn
+        return
+          struct_lit counter
+            field n
+              number 1
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich

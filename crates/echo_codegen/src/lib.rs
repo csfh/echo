@@ -4365,9 +4365,21 @@ fn emit_call<'ctx>(
                 .expect("br null");
 
             cx.builder.position_at_end(null_bb);
-            // Soft-fail: return 0 rather than jump to address 0.
-            cx.builder.build_unconditional_branch(join_bb).expect("br");
-            let null_bb_end = cx.builder.get_insert_block().expect("null end");
+            // A null function value (a missing field, or a function field never set) is a
+            // bug in the program: stop with a message instead of evaluating to a silent 0.
+            let what = match &**callee {
+                MirExpr::FieldGet { field, .. } => format!(
+                    "`{field}` is not a method of this value and not a function field \
+                     (is the receiver's type known?)"
+                ),
+                _ => "call of a null function value".to_string(),
+            };
+            let (msg_ptr, msg_len) = emit_const_bytes(cx, what.as_bytes());
+            let abort_f = cx.module.get_function(RT_ABORT).expect("abort");
+            cx.builder
+                .build_call(abort_f, &[msg_ptr.into(), msg_len.into()], "")
+                .expect("abort call");
+            cx.builder.build_unreachable().expect("unreachable");
 
             cx.builder.position_at_end(call_bb);
             let ptr_ty = cx.context.ptr_type(AddressSpace::default());
@@ -4403,15 +4415,7 @@ fn emit_call<'ctx>(
             cx.builder.position_at_end(join_bb);
             let phi_ty = if expect_tagged { cx.i128t } else { cx.i64t };
             let phi = cx.builder.build_phi(phi_ty, "icall.r").expect("phi");
-            let zero_ret = if expect_tagged {
-                cx.i128t.const_zero().as_basic_value_enum()
-            } else {
-                zero.as_basic_value_enum()
-            };
-            phi.add_incoming(&[
-                (&zero_ret, null_bb_end),
-                (&call_val.as_basic_value_enum(), call_bb_end),
-            ]);
+            phi.add_incoming(&[(&call_val.as_basic_value_enum(), call_bb_end)]);
             Some(phi.as_basic_value().into_int_value())
         }
     }

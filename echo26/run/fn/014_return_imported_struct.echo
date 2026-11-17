@@ -1,0 +1,56 @@
+; A function that returns a struct built by an imported function keeps its type, so methods resolve on
+; the result: directly, through a local, through a chain of functions, and after a loop.
+/ std/io
+/ std/str
+/ std/collections/map
+
+$ direct = () {
+    ^ map.make()
+}
+
+$ via_local = () {
+    ~ m = map.make()
+    m.put(1, 10)
+    ^ m
+}
+
+$ chained = () {
+    ^ via_local()
+}
+
+$ built = (n) {
+    ~ m = map.make()
+    ~ i = 0
+    * i < n {
+        m.put(i, i * 2)
+        ~ i = i + 1
+    }
+    ^ m
+}
+
+$ show = (m, k) {
+    | m.get(k) {
+        $ v {
+            io.print(str.from_int(v))
+        }
+        : {
+            io.print("miss")
+        }
+    }
+}
+
+$ a = direct()
+a.put(5, 50)
+$ la = a.len()
+io.print(str.from_int(la))
+$ b = via_local()
+$ lb = b.len()
+io.print(str.from_int(lb))
+show(b, 1)
+$ c = chained()
+show(c, 1)
+$ d = built(20)
+$ ld = d.len()
+io.print(str.from_int(ld))
+show(d, 19)
+show(d, 20)

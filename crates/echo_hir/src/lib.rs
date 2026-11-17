@@ -403,16 +403,35 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
 /// Fixpoint: free functions that only return named structs / calls to known
 /// free-fn struct returns inherit that type set (same module; order-independent).
 fn refine_free_fn_returns_structs(bodies: &mut [HirBody]) {
+    refine_returns_structs(bodies, &HashMap::new());
+}
+
+/// Whole-program form of the return-type fixpoint.
+///
+/// A function (or method) whose every `^` is a named struct, a call to a function
+/// whose struct type is known, or a local bound to one, inherits that type set.
+/// `imported` supplies the facts a single module cannot see: the struct set
+/// returned by an imported free function, keyed `"{import_name}.{symbol}"` (the
+/// qualified form `module.fn()` lowers to). Runs to a fixpoint, so chains of calls
+/// (`a()` returns `b()` returns `module.make()`) resolve. Methods that return the
+/// receiver (`^ .`) keep their own typing. Returns whether any body changed.
+pub fn refine_returns_structs(
+    bodies: &mut [HirBody],
+    imported: &HashMap<String, Vec<String>>,
+) -> bool {
+    let mut changed_any = false;
     loop {
-        let known: HashMap<String, Vec<String>> = bodies
-            .iter()
-            .filter(|b| b.receiver_struct.is_none())
-            .filter(|b| !b.returns_structs.is_empty())
-            .map(|b| (b.symbol.clone(), b.returns_structs.clone()))
-            .collect();
+        let mut known: HashMap<String, Vec<String>> = imported.clone();
+        known.extend(
+            bodies
+                .iter()
+                .filter(|b| b.receiver_struct.is_none())
+                .filter(|b| !b.returns_structs.is_empty())
+                .map(|b| (b.symbol.clone(), b.returns_structs.clone())),
+        );
         let mut changed = false;
         for b in bodies.iter_mut() {
-            if b.receiver_struct.is_some() || !b.returns_structs.is_empty() {
+            if !b.returns_structs.is_empty() || b.returns_receiver {
                 continue;
             }
             if let Some(sts) = hir_body_returns_named_structs(&b.body, &known) {
@@ -421,8 +440,9 @@ fn refine_free_fn_returns_structs(bodies: &mut [HirBody]) {
             }
         }
         if !changed {
-            break;
+            return changed_any;
         }
+        changed_any = true;
     }
 }
 
@@ -1364,6 +1384,69 @@ mod tests {
         assert_eq!(parse_duration_nanos("100us").unwrap(), 100_000);
         assert_eq!(parse_duration_nanos("2m").unwrap(), 120_000_000_000);
         assert_eq!(parse_duration_nanos("1h").unwrap(), 3_600_000_000_000);
+    }
+
+    fn returns_of(
+        src: &str,
+        imports: &[&str],
+        imported: &[(&str, &str)],
+    ) -> HashMap<String, Vec<String>> {
+        let mut map = SourceMap::new();
+        let id = map.add("t.echo", src);
+        let parsed = parse(map.get(id).unwrap());
+        let file = parsed.file.expect("ast");
+        let names: HashSet<String> = imports.iter().map(|s| (*s).to_string()).collect();
+        let mut hir = lower_file(&file, &names);
+        let imported: HashMap<String, Vec<String>> = imported
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), vec![(*v).to_string()]))
+            .collect();
+        refine_returns_structs(&mut hir.bodies, &imported);
+        hir.bodies
+            .iter()
+            .map(|b| (b.symbol.clone(), b.returns_structs.clone()))
+            .collect()
+    }
+
+    const RETURN_SRC: &str = "% counter {\n    ~ n = 0\n}\n\
+        $ lit = () {\n    ^ counter { n: 1 }\n}\n\
+        $ via_import = () {\n    ^ other.make()\n}\n\
+        $ via_local = () {\n    ~ c = other.make()\n    ^ c\n}\n\
+        $ chained = () {\n    ^ via_import()\n}\n\
+        $ unknown = () {\n    ^ other.nothing()\n}\n\
+        % holder {\n    $ build = () {\n        ^ other.make()\n    }\n}\n";
+
+    /// A function's returned struct type follows imported calls, locals bound to
+    /// them and chains of functions, for functions and methods alike. Without the
+    /// imported facts none of them resolve.
+    #[test]
+    fn returns_structs_follow_imported_calls_chains_and_methods() {
+        let with = returns_of(RETURN_SRC, &["other"], &[("other.make", "counter")]);
+        let counter = vec!["counter".to_string()];
+        for name in [
+            "lit",
+            "via_import",
+            "via_local",
+            "chained",
+            "__m_holder_build",
+        ] {
+            assert_eq!(with.get(name), Some(&counter), "{name}: {with:?}");
+        }
+        assert_eq!(
+            with.get("unknown"),
+            Some(&Vec::new()),
+            "unresolvable stays untyped"
+        );
+
+        let without = returns_of(RETURN_SRC, &["other"], &[]);
+        assert_eq!(
+            without.get("lit"),
+            Some(&counter),
+            "a local literal needs no import"
+        );
+        for name in ["via_import", "via_local", "chained", "__m_holder_build"] {
+            assert_eq!(without.get(name), Some(&Vec::new()), "{name}: {without:?}");
+        }
     }
 
     #[test]

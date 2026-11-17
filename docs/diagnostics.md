@@ -24,7 +24,7 @@ boundaries. CLI and LSP format; they do not invent analysis categories.
 
 | Code | Severity | Summary | Emitting layer |
 |------|----------|---------|----------------|
-| — | — | — | — |
+| `cg-method` | error | A method call on a receiver whose `%` type is known, where the type has neither a method nor a function-valued field of that name | MIR lowering (`echo_mir`) |
 
 ## Open questions
 
