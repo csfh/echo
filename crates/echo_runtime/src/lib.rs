@@ -6,22 +6,36 @@
 //! Heap values (lists, strings) carry a magic header so `echo_runtime_print_i64`
 //! can print either integers or heap objects (same `runtime.print` entry).
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-/// Handles produced by `Box::into_raw` in this runtime (exact set — no pointer probe).
+/// Every handle the runtime has handed out, in two exact sets (no pointer probing).
+///
+/// Values are untyped `i64`: an integer and a handle share one representation, so
+/// the only way to know whether `v` may be dereferenced is to have recorded it
+/// here. Every registered handle starts with a [`HeapHeader`].
 ///
 /// Process-global: `+` task bodies run on the worker pool, and natives such as
-/// `json_stringify` consult this set on the joining thread.
-///
-/// Keys are handles (pointers), so the set uses the cheap handle hasher: this lookup
-/// sits on every `==` between non-identical values and on key hashing.
-static LIVE_HEAP: LazyLock<Mutex<HashSet<i64, scope::HandleBuild>>> =
-    LazyLock::new(|| Mutex::new(HashSet::default()));
+/// `json_stringify` consult this on the joining thread. Keys are pointers, so the
+/// sets use the cheap handle hasher.
+#[derive(Default)]
+struct Registry {
+    /// Scope-managed heap values, from [`heap_to_handle`]: freed by the scope that
+    /// owns them.
+    live: HashSet<i64, scope::HandleBuild>,
+    /// Resource handles (TLS, unix sockets, child processes, pipes) allocated with
+    /// a plain `Box::into_raw`: recognised by reflection, formatting and equality,
+    /// but never owned, moved or freed by scope (see [`resource_to_handle`]).
+    resources: HashSet<i64, scope::HandleBuild>,
+}
 
-fn live_heap() -> MutexGuard<'static, HashSet<i64, scope::HandleBuild>> {
+static LIVE_HEAP: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+
+fn registry() -> MutexGuard<'static, Registry> {
     LIVE_HEAP
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -31,25 +45,113 @@ fn live_heap() -> MutexGuard<'static, HashSet<i64, scope::HandleBuild>> {
 #[inline]
 pub(crate) fn note_heap_alloc(handle: i64) {
     if handle != 0 {
-        live_heap().insert(handle);
+        registry().live.insert(handle);
     }
+}
+
+/// Bumped (under the registry lock, **before** the removal) whenever a managed
+/// handle is freed, by any thread. Together with the freeing thread's own count
+/// ([`Local::frees`]) it validates the per-thread [`LOCAL`] cache.
+static FREE_GEN: AtomicU64 = AtomicU64::new(1);
+
+const VERIFIED_SLOTS: usize = 64;
+
+/// Per-thread cache of recently verified live handles. Hot loops probe the same few
+/// handles over and over (`xs[i]`, `s.get(i)`); a probe that hits skips the global
+/// registry lock.
+struct Local {
+    /// Frees performed by **this** thread (each also bumped [`FREE_GEN`]).
+    frees: Cell<u64>,
+    /// `(handle, foreign generation)`, direct-mapped by handle address.
+    slots: [Cell<(i64, u64)>; VERIFIED_SLOTS],
+}
+
+thread_local! {
+    static LOCAL: Local = const {
+        Local {
+            frees: Cell::new(0),
+            slots: [const { Cell::new((0, 0)) }; VERIFIED_SLOTS],
+        }
+    };
+}
+
+#[inline]
+fn verified_slot(v: i64) -> usize {
+    (((v as u64) >> 4) ^ ((v as u64) >> 10)) as usize % VERIFIED_SLOTS
 }
 
 /// Drop a heap handle from the live set (after logical free / physical free).
 #[inline]
 pub(crate) fn note_heap_free(handle: i64) {
     if handle != 0 {
-        live_heap().remove(&handle);
+        let mut r = registry();
+        // Invalidate other threads' caches first, so none can see a cached "live" for
+        // this handle once the removal below has begun. This thread's own other
+        // entries stay valid (it counts its own frees); only the freed handle's slot
+        // is cleared.
+        // Writers are serialized by the registry lock, so a plain load + store is as
+        // correct as `fetch_add` and avoids a locked instruction on every free.
+        FREE_GEN.store(
+            FREE_GEN.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Release,
+        );
+        LOCAL.with(|l| {
+            l.frees.set(l.frees.get().wrapping_add(1));
+            let slot = &l.slots[verified_slot(handle)];
+            if slot.get().0 == handle {
+                slot.set((0, 0));
+            }
+        });
+        r.live.remove(&handle);
     }
 }
 
-/// True if `handle` was allocated by this runtime and not yet freed.
+/// True if `v` is in the live set. Checks the thread's cache first. The foreign
+/// generation (frees by *other* threads) is read **before** the lookup, so a free
+/// racing with it leaves a stale entry that the next probe rejects.
+#[inline]
+fn verified_live(v: i64) -> bool {
+    let slot = verified_slot(v);
+    let gen_now = LOCAL.with(|l| {
+        let foreign = FREE_GEN.load(Ordering::Acquire).wrapping_sub(l.frees.get());
+        if l.slots[slot].get() == (v, foreign) {
+            None
+        } else {
+            Some(foreign)
+        }
+    });
+    let Some(foreign) = gen_now else {
+        return true;
+    };
+    let live = registry().live.contains(&v);
+    if live {
+        LOCAL.with(|l| l.slots[slot].set((v, foreign)));
+    }
+    live
+}
+
+/// True if `handle` is a scope-managed heap value that has not been freed.
 #[inline]
 pub(crate) fn is_live_heap(handle: i64) -> bool {
-    if handle == 0 {
+    if (handle as u64) < 4096 {
         return false;
     }
-    live_heap().contains(&handle)
+    verified_live(handle)
+}
+
+/// Record a resource handle (see [`Registry::resources`]).
+pub(crate) fn note_resource_handle(handle: i64) {
+    if handle != 0 {
+        registry().resources.insert(handle);
+    }
+}
+
+/// `Box::into_raw` for a resource kind that scope must not own or free: registered
+/// as a resource handle so it is still recognised as a value of its kind.
+pub(crate) fn resource_to_handle<T>(b: Box<T>) -> i64 {
+    let h = Box::into_raw(b) as i64;
+    note_resource_handle(h);
+    h
 }
 
 /// `Box::into_raw` + live-set registration.
@@ -63,6 +165,8 @@ pub(crate) fn heap_to_handle<T>(b: Box<T>) -> i64 {
 #[cfg(feature = "host-io")]
 mod fs;
 mod git;
+#[cfg(test)]
+mod hostile_values;
 #[cfg(feature = "host-io")]
 mod net;
 #[cfg(feature = "host-io")]
@@ -389,43 +493,68 @@ pub unsafe extern "C" fn echo_runtime_fn_shape(handle: i64) -> i64 {
     f.shape
 }
 
+/// The header of `v`, or `None` if `v` is not a handle.
+///
+/// `v` is any `i64`: an integer such as `10_000` or `1 << 40` is 8-aligned and can
+/// be a valid-looking address, so it is never read unless the registry knows it as
+/// a handle. Every native that probes an untyped value goes through here; use
+/// [`checked_ref`] / [`checked_mut`] to also check the kind.
+#[inline]
 pub(crate) unsafe fn header_at(v: i64) -> Option<*const HeapHeader> {
-    if v == 0 {
-        return None;
-    }
-    // Reject obvious small integers (not valid heap pointers for our purposes).
-    if (v as u64) < 4096 {
+    if !is_handle(v) {
         return None;
     }
     let p = v as *const HeapHeader;
-    if !(p as usize).is_multiple_of(std::mem::align_of::<HeapHeader>()) {
-        return None;
-    }
-    let h = unsafe { &*p };
-    if h.magic != HEAP_MAGIC {
+    // Safety: registered handles start with a `HeapHeader`.
+    if unsafe { (*p).magic } != HEAP_MAGIC {
         return None;
     }
     Some(p)
 }
 
-/// True if `v` is a handle this runtime allocated and has not freed.
-///
-/// For values that may be **either** an integer or a handle (reflection, map/set
-/// keys): unlike [`header_at`] this never dereferences `v`. An aligned integer
-/// such as `1 << 40` looks like a pointer to `header_at` and crashes the process;
-/// here it is only looked up in the live set. Small integers skip the lookup.
+/// True if `v` is a handle this runtime allocated and has not freed (managed heap
+/// value or resource handle). Never dereferences `v`; small integers skip the
+/// lookup.
+#[inline]
 pub(crate) fn is_handle(v: i64) -> bool {
-    (v as u64) >= 4096 && is_live_heap(v)
+    if (v as u64) < 4096 {
+        return false;
+    }
+    verified_live(v) || registry().resources.contains(&v)
 }
 
-/// [`is_handle`] for two values under one lock (equality compares pairs).
+/// [`is_handle`] for two values (equality compares pairs).
 pub(crate) fn handle_pair(a: i64, b: i64) -> (bool, bool) {
-    let (pa, pb) = ((a as u64) >= 4096, (b as u64) >= 4096);
-    if !pa && !pb {
-        return (false, false);
+    (is_handle(a), is_handle(b))
+}
+
+/// `v` as `&T` if it is a handle whose header says `kind`; otherwise `None`.
+///
+/// The one place a handle is turned into a typed reference: callers cannot skip
+/// the liveness or kind check.
+#[inline]
+pub(crate) fn checked_ref<T>(v: i64, kind: u32) -> Option<&'static T> {
+    let h = unsafe { header_at(v)? };
+    if unsafe { (*h).kind } != kind {
+        return None;
     }
-    let live = live_heap();
-    (pa && live.contains(&a), pb && live.contains(&b))
+    Some(unsafe { &*(v as *const T) })
+}
+
+/// [`checked_ref`] for a mutable reference.
+#[inline]
+pub(crate) fn checked_mut<T>(v: i64, kind: u32) -> Option<&'static mut T> {
+    let h = unsafe { header_at(v)? };
+    if unsafe { (*h).kind } != kind {
+        return None;
+    }
+    Some(unsafe { &mut *(v as *mut T) })
+}
+
+/// Free a heap handle's box and drop it from the live set, together.
+pub(crate) fn free_handle<T>(v: i64) {
+    note_heap_free(v);
+    drop(unsafe { Box::from_raw(v as *mut T) });
 }
 
 /// Abort the process with a UTF-8 message. Called from generated IR.
@@ -826,6 +955,20 @@ fn reflect_kind_name_str(kind: i64) -> &'static str {
         k if k == i64::from(KIND_LOCATOR) => "locator",
         k if k == i64::from(KIND_RANGE) => "range",
         k if k == i64::from(KIND_FN) => "fn",
+        // Resource kinds. Their constants live in the modules that own them (some
+        // behind `host-io`); a test pins these codes to those constants.
+        10 => "tcp_listener",
+        11 => "tcp_stream",
+        12 => "udp_socket",
+        13 => "task",
+        14 => "file",
+        15 => "store",
+        20 => "tls_listener",
+        21 => "tls_stream",
+        30 => "unix_listener",
+        31 => "unix_stream",
+        32 => "process",
+        33 => "pipe",
         _ => "unknown",
     }
 }
@@ -1320,81 +1463,58 @@ fn deep_eq(a: i64, b: i64) -> bool {
     if a == b {
         return true;
     }
-    // Operands may be integers or handles. An integer that looks like a pointer
-    // (8-aligned, >= 4096) must never be dereferenced by the probes below, so
-    // decide everything that does not need a heap value first.
-    match handle_pair(a, b) {
-        (false, false) => return false, // two different plain values
-        (true, false) | (false, true) => return false, // heap value vs plain value
-        (true, true) => {}
+    // Operands may be integers or handles. `header_at` verifies each exactly once
+    // and never dereferences an unregistered value, so two different plain values,
+    // a heap value against a plain value, and two different kinds are all unequal
+    // without touching memory. Resource handles (sockets, ...) compare by identity
+    // only, i.e. never reach here as equal.
+    let (Some(ha), Some(hb)) = (unsafe { header_at(a) }, unsafe { header_at(b) }) else {
+        return false;
+    };
+    let kind = unsafe { (*ha).kind };
+    if kind != unsafe { (*hb).kind } {
+        return false;
     }
-    match (string_as_str(a), string_as_str(b)) {
-        (Some(sa), Some(sb)) => return sa == sb,
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
-    }
-    match (bytes_as_slice(a), bytes_as_slice(b)) {
-        (Some(ba), Some(bb)) => return ba == bb,
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
-    }
-    match (locator_as_str(a), locator_as_str(b)) {
-        (Some(la), Some(lb)) => return la == lb,
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
-    }
-    match (float_data(a), float_data(b)) {
-        (Some(fa), Some(fb)) => return fa == fb,
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
-    }
-    match (list_as_slice(a), list_as_slice(b)) {
-        (Some(la), Some(lb)) => {
-            if la.len() != lb.len() {
-                return false;
+    // Safety: both are registered handles whose header says `kind`.
+    unsafe {
+        match kind {
+            KIND_STRING => (*(a as *const EchoString)).data == (*(b as *const EchoString)).data,
+            KIND_BYTES => (*(a as *const EchoBytes)).data == (*(b as *const EchoBytes)).data,
+            KIND_LOCATOR => (*(a as *const EchoLocator)).data == (*(b as *const EchoLocator)).data,
+            KIND_FLOAT => (*(a as *const EchoFloat)).value == (*(b as *const EchoFloat)).value,
+            KIND_LIST => {
+                let (la, lb) = (&*(a as *const EchoList), &*(b as *const EchoList));
+                la.elems.len() == lb.elems.len()
+                    && la
+                        .elems
+                        .iter()
+                        .zip(lb.elems.iter())
+                        .all(|(x, y)| deep_eq(*x, *y))
             }
-            return la.iter().zip(lb.iter()).all(|(x, y)| deep_eq(*x, *y));
-        }
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
-    }
-    match (struct_fields(a), struct_fields(b)) {
-        (Some(fa), Some(fb)) => {
-            if fa.len() != fb.len() {
-                return false;
+            KIND_STRUCT => {
+                let (sa, sb) = (&*(a as *const EchoStruct), &*(b as *const EchoStruct));
+                sa.fields.len() == sb.fields.len()
+                    && sa.fields.iter().all(|(name, va)| {
+                        sb.fields
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .is_some_and(|(_, vb)| deep_eq(*va, *vb))
+                    })
             }
-            for (name, va) in &fa {
-                match fb.iter().find(|(n, _)| n == name) {
-                    Some((_, vb)) if deep_eq(*va, *vb) => {}
-                    _ => return false,
-                }
+            // Inclusive ranges: same lo/hi.
+            KIND_RANGE => {
+                let (ra, rb) = (&*(a as *const EchoRange), &*(b as *const EchoRange));
+                ra.lo == rb.lo && ra.hi == rb.hi
             }
-            return true;
-        }
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
-    }
-    // Inclusive ranges: same lo/hi. Function values: same code + shape.
-    if let (Some(ha), Some(hb)) = (unsafe { header_at(a) }, unsafe { header_at(b) }) {
-        let ka = unsafe { (*ha).kind };
-        let kb = unsafe { (*hb).kind };
-        if ka == KIND_RANGE && kb == KIND_RANGE {
-            let ra = unsafe { &*(a as *const EchoRange) };
-            let rb = unsafe { &*(b as *const EchoRange) };
-            return ra.lo == rb.lo && ra.hi == rb.hi;
-        }
-        if ka == KIND_FN && kb == KIND_FN {
-            let fa = unsafe { &*(a as *const EchoFn) };
-            let fb = unsafe { &*(b as *const EchoFn) };
-            return fa.code == fb.code && fa.shape == fb.shape;
+            // Function values: same code + shape.
+            KIND_FN => {
+                let (fa, fb) = (&*(a as *const EchoFn), &*(b as *const EchoFn));
+                fa.code == fb.code && fa.shape == fb.shape
+            }
+            // Other heap kinds (builder, resources, ...): identity only.
+            _ => false,
         }
     }
-    // Unboxed scalars (int/bool bits): numeric equality.
-    if unsafe { header_at(a) }.is_none() && unsafe { header_at(b) }.is_none() {
-        return a == b;
-    }
-    // Other heap kinds (builder, …) or mixed: not deep-equal.
-    false
 }
 
 /// Deep equality for values (`==`). Returns 1 or 0.
@@ -1456,10 +1576,9 @@ pub unsafe extern "C" fn echo_runtime_string_builder_push_str(b: i64, ptr: *cons
     if b == 0 {
         return;
     }
-    let builder = unsafe { &mut *(b as *mut EchoStringBuilder) };
-    if builder.header.magic != HEAP_MAGIC || builder.header.kind != KIND_BUILDER {
+    let Some(builder) = checked_mut::<EchoStringBuilder>(b, KIND_BUILDER) else {
         return;
-    }
+    };
     if ptr.is_null() || len == 0 {
         return;
     }
@@ -1473,10 +1592,9 @@ pub extern "C" fn echo_runtime_string_builder_push_value(b: i64, v: i64) {
     if b == 0 {
         return;
     }
-    let builder = unsafe { &mut *(b as *mut EchoStringBuilder) };
-    if builder.header.magic != HEAP_MAGIC || builder.header.kind != KIND_BUILDER {
+    let Some(builder) = checked_mut::<EchoStringBuilder>(b, KIND_BUILDER) else {
         return;
-    }
+    };
     if let Some(s) = string_as_str(v) {
         builder.buf.push_str(s);
         return;
@@ -1504,11 +1622,14 @@ pub extern "C" fn echo_runtime_string_builder_finish(b: i64) -> i64 {
     if b == 0 {
         return string_to_handle(String::new());
     }
-    let builder = unsafe { Box::from_raw(b as *mut EchoStringBuilder) };
-    if builder.header.magic != HEAP_MAGIC || builder.header.kind != KIND_BUILDER {
+    let Some(builder) = checked_mut::<EchoStringBuilder>(b, KIND_BUILDER) else {
         return string_to_handle(String::new());
-    }
-    string_to_handle(builder.buf)
+    };
+    let buf = std::mem::take(&mut builder.buf);
+    // The builder is consumed: free it and drop its live-set entry together, or the
+    // freed address would stay "live".
+    free_handle::<EchoStringBuilder>(b);
+    string_to_handle(buf)
 }
 
 /// Allocate an empty list. Returns an opaque handle as `i64` (pointer bits).
@@ -1531,10 +1652,9 @@ pub unsafe extern "C" fn echo_runtime_list_push(list: i64, value: i64) {
         return;
     }
     let handle = list;
-    let list = unsafe { &mut *(list as *mut EchoList) };
-    if list.header.magic != HEAP_MAGIC || list.header.kind != KIND_LIST {
+    let Some(list) = checked_mut::<EchoList>(list, KIND_LIST) else {
         return;
-    }
+    };
     list.elems.push(value);
     scope::store_barrier(handle, value);
 }
@@ -1548,10 +1668,9 @@ pub unsafe extern "C" fn echo_runtime_list_reserve(list: i64, additional: i64) {
     if list == 0 || additional <= 0 {
         return;
     }
-    let list = unsafe { &mut *(list as *mut EchoList) };
-    if list.header.magic != HEAP_MAGIC || list.header.kind != KIND_LIST {
+    let Some(list) = checked_mut::<EchoList>(list, KIND_LIST) else {
         return;
-    }
+    };
     list.elems.reserve(additional as usize);
 }
 
@@ -1679,10 +1798,9 @@ pub unsafe extern "C" fn echo_runtime_list_set(list: i64, index: i64, value: i64
         return;
     }
     let handle = list;
-    let list = unsafe { &mut *(list as *mut EchoList) };
-    if list.header.magic != HEAP_MAGIC || list.header.kind != KIND_LIST {
+    let Some(list) = checked_mut::<EchoList>(list, KIND_LIST) else {
         return;
-    }
+    };
     let i = index as usize;
     if i < list.elems.len() {
         list.elems[i] = value;
@@ -1739,10 +1857,9 @@ pub unsafe extern "C" fn echo_runtime_struct_type_is(
     if handle == 0 || name_ptr.is_null() || name_len == 0 {
         return 0;
     }
-    let st = unsafe { &*(handle as *const EchoStruct) };
-    if st.header.magic != HEAP_MAGIC || st.header.kind != KIND_STRUCT {
+    let Some(st) = checked_ref::<EchoStruct>(handle, KIND_STRUCT) else {
         return 0;
-    }
+    };
     if st.type_name.is_empty() {
         return 0;
     }
@@ -1767,10 +1884,9 @@ pub unsafe extern "C" fn echo_runtime_struct_set(
     if handle == 0 {
         return;
     }
-    let st = unsafe { &mut *(handle as *mut EchoStruct) };
-    if st.header.magic != HEAP_MAGIC || st.header.kind != KIND_STRUCT {
+    let Some(st) = checked_mut::<EchoStruct>(handle, KIND_STRUCT) else {
         return;
-    }
+    };
     let name = if name_ptr.is_null() || name_len == 0 {
         String::new()
     } else {
@@ -1798,10 +1914,9 @@ pub unsafe extern "C" fn echo_runtime_struct_get(
     if handle == 0 {
         return 0;
     }
-    let st = unsafe { &*(handle as *const EchoStruct) };
-    if st.header.magic != HEAP_MAGIC || st.header.kind != KIND_STRUCT {
+    let Some(st) = checked_ref::<EchoStruct>(handle, KIND_STRUCT) else {
         return 0;
-    }
+    };
     let name = if name_ptr.is_null() || name_len == 0 {
         return 0;
     } else {
@@ -2326,6 +2441,144 @@ mod tests {
             string_data(echo_runtime_str_from_duration(0)).as_deref(),
             Some("0s")
         );
+    }
+
+    /// The registry cache must never vouch for a handle that has been freed.
+    #[test]
+    fn freed_handle_is_not_trusted_from_the_cache() {
+        let h = echo_runtime_list_new();
+        assert!(is_live_heap(h) && is_handle(h)); // records it in the thread cache
+        assert!(is_live_heap(h)); // cache hit
+        free_handle::<EchoList>(h);
+        assert!(!is_live_heap(h) && !is_handle(h));
+        assert!(unsafe { header_at(h) }.is_none());
+    }
+
+    /// A thread's own free clears only the freed handle's slot: other cached handles
+    /// stay valid (loops that allocate and free per iteration keep their hit rate).
+    #[test]
+    fn own_free_keeps_other_cached_handles_valid() {
+        let keep = echo_runtime_list_new();
+        let drop_me = echo_runtime_list_new();
+        assert!(is_live_heap(keep) && is_live_heap(drop_me));
+        free_handle::<EchoList>(drop_me);
+        assert!(!is_live_heap(drop_me));
+        assert!(is_live_heap(keep));
+        let hit = LOCAL.with(|l| {
+            let foreign = FREE_GEN.load(Ordering::Acquire).wrapping_sub(l.frees.get());
+            l.slots[verified_slot(keep)].get() == (keep, foreign)
+        });
+        assert!(hit, "an unrelated own free invalidated a cached handle");
+    }
+
+    /// A free on another thread invalidates this thread's cache.
+    #[test]
+    fn free_on_another_thread_invalidates_this_threads_cache() {
+        let h = echo_runtime_list_new();
+        assert!(is_live_heap(h)); // cached here
+        std::thread::spawn(move || free_handle::<EchoList>(h))
+            .join()
+            .expect("freeing thread");
+        assert!(!is_live_heap(h), "stale cache entry survived a free");
+    }
+
+    /// Resource handles (never owned or freed by scope) are still values of their
+    /// kind: recognised by reflection and equality, not managed.
+    #[test]
+    fn resource_handles_are_recognised_but_not_managed() {
+        #[repr(C)]
+        struct Fake {
+            header: HeapHeader,
+        }
+        let mk = || {
+            resource_to_handle(Box::new(Fake {
+                header: HeapHeader {
+                    magic: HEAP_MAGIC,
+                    kind: 33,
+                    promotion_epoch: 0,
+                },
+            }))
+        };
+        let (a, b) = (mk(), mk());
+        assert!(is_handle(a) && !is_live_heap(a));
+        assert_eq!(echo_runtime_reflect_kind(a), 33);
+        let name = echo_runtime_reflect_kind_name(a);
+        assert_eq!(string_data(name).as_deref(), Some("pipe"));
+        assert_eq!(echo_runtime_eq(a, a), 1);
+        assert_eq!(echo_runtime_eq(a, b), 0, "distinct resources are not equal");
+        // Hashing a resource handle is identity-based and does not dereference it.
+        assert_eq!(
+            echo_runtime_hash_key(1, 2, a),
+            echo_runtime_hash_key(1, 2, a)
+        );
+        assert_ne!(
+            echo_runtime_hash_key(1, 2, a),
+            echo_runtime_hash_key(1, 2, b)
+        );
+    }
+
+    /// Kind names are pinned to the kind constants of the modules that own them.
+    #[cfg(feature = "host-io")]
+    #[test]
+    fn kind_names_match_the_kind_constants() {
+        let all = [
+            (net::KIND_TCP_LISTENER, "tcp_listener"),
+            (net::KIND_TCP_STREAM, "tcp_stream"),
+            (net::KIND_UDP_SOCKET, "udp_socket"),
+            (task::KIND_TASK, "task"),
+            (fs::KIND_FS_FILE, "file"),
+            (store::KIND_STORE, "store"),
+            (tls::KIND_TLS_LISTENER, "tls_listener"),
+            (tls::KIND_TLS_STREAM, "tls_stream"),
+            (std_more::KIND_UNIX_LISTENER, "unix_listener"),
+            (std_more::KIND_UNIX_STREAM, "unix_stream"),
+            (std_more::KIND_PROC_CHILD, "process"),
+            (std_more::KIND_PROC_PIPE, "pipe"),
+        ];
+        for (code, name) in all {
+            assert_eq!(reflect_kind_name_str(i64::from(code)), name, "kind {code}");
+        }
+        for (code, name) in [
+            (KIND_LIST, "list"),
+            (KIND_STRING, "string"),
+            (KIND_STRUCT, "struct"),
+            (KIND_FLOAT, "float"),
+            (KIND_BYTES, "bytes"),
+            (KIND_LOCATOR, "locator"),
+            (KIND_RANGE, "range"),
+            (KIND_FN, "fn"),
+        ] {
+            assert_eq!(reflect_kind_name_str(i64::from(code)), name);
+        }
+    }
+
+    /// Finishing a builder consumes it: its box is freed and so is its live-set
+    /// entry, or the freed address stayed "live" and was later read.
+    #[test]
+    fn builder_finish_drops_the_builder_from_the_live_set() {
+        let b = echo_runtime_string_builder_new();
+        assert!(is_live_heap(b));
+        echo_runtime_string_builder_push_value(b, 42);
+        let s = echo_runtime_string_builder_finish(b);
+        assert_eq!(string_data(s).as_deref(), Some("42"));
+        // The result string may legitimately reuse the builder's freed address.
+        if s != b {
+            assert!(!is_live_heap(b), "freed builder is still in the live set");
+        }
+        // A second finish on the stale handle must not free anything again.
+        let again = echo_runtime_string_builder_finish(b);
+        assert_eq!(string_data(again).as_deref(), Some(""));
+    }
+
+    /// A store handle starts with a real header like every other handle.
+    #[cfg(feature = "host-io")]
+    #[test]
+    fn store_handle_has_a_header_and_closes_cleanly() {
+        let h = echo_runtime_store_memory_new();
+        assert!(is_live_heap(h));
+        assert_eq!(echo_runtime_reflect_kind(h), i64::from(store::KIND_STORE));
+        assert_eq!(echo_runtime_store_close(h), 0);
+        assert!(!is_live_heap(h), "closed store handle is still live");
     }
 
     /// Integers that look like pointers (8-aligned, >= 4096) are plain values:

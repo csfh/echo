@@ -264,5 +264,36 @@ a stale tombstone otherwise.
   freed.
 - Allocations made on another thread are unowned from this thread's point of
   view (the scope state is thread-local).
-- `std/store` handles are bare `Box<u8>` without a heap header; walking a
-  registered store handle reads past it.
+
+### Handles and the registry (values are untyped `i64`)
+
+An integer and a heap handle share one representation, and many natives take
+"any value" (print, formatting, equality, hashing, reflection) or a wrong-typed
+one. Reading an unverified `i64` as an address crashes the process on any 8-aligned
+integer of 4096 or more (`10000`, `1000000`, `1 << 40`), so the runtime keeps an
+exact **registry** of every handle it has handed out and dereferences nothing else
+(`crates/echo_runtime/src/lib.rs`).
+
+- **Two kinds of handle, two creation functions.** `heap_to_handle` creates a
+  scope-managed heap value (live set); `resource_to_handle` creates a resource
+  (TLS, unix sockets, child processes, pipes) that scope does not own or free but
+  reflection, formatting and equality still recognise as a value of its kind.
+  Nothing else calls `Box::into_raw`. Every registered handle starts with a
+  `HeapHeader`.
+- **`header_at` is the only door.** It returns the header only for a registered
+  handle with the right magic; every probe of an untyped value (`string_as_str`,
+  `bytes_as_slice`, `list_as_slice`, `struct_fields`, the reflection helpers, ...)
+  goes through it. `checked_ref` / `checked_mut` add the kind check and are the
+  only way a native turns a handle into a typed reference.
+- **Cost.** A per-thread cache of recently verified handles, validated by a global
+  free generation, keeps the check cheap (a thread's own frees clear only the freed
+  handle's slot; frees by other threads invalidate every cache). Every free bumps the
+  generation under the registry lock *before* removing the handle.
+- **Freeing.** `free_handle::<T>` frees the box and drops it from the live set
+  together; a freed address that stayed "live" would be read later.
+- **Limits.** The registry tells a handle from an integer, not an integer from a
+  float: a raw `f64` bit pattern equal to a live handle's address is
+  indistinguishable from that handle (float coercions accept both forms).
+  Resource boxes are never freed (they leak until process exit).
+- **Pinned by** `hostile_values.rs` (every pure native, every hostile value),
+  e26 `string/019`, `map/004`-`005`, and the cache and kind-name tests in `lib.rs`.

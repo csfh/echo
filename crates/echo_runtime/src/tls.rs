@@ -20,8 +20,8 @@ fn ensure_crypto() {
 
 use crate::{HEAP_MAGIC, bytes_data, bytes_to_handle, header_at, string_data};
 
-const KIND_TLS_LISTENER: u32 = 20;
-const KIND_TLS_STREAM: u32 = 21;
+pub(crate) const KIND_TLS_LISTENER: u32 = 20;
+pub(crate) const KIND_TLS_STREAM: u32 = 21;
 
 enum TlsInner {
     Client(StreamOwned<ClientConnection, TcpStream>),
@@ -137,9 +137,10 @@ pub extern "C" fn echo_runtime_tls_listen(addr: i64) -> i64 {
         header: tls_listener_header(),
         inner: Some(lis),
     });
-    // Like TCP sockets: do **not** note_heap_alloc — scope free would reclaim
-    // the handle when the std wrapper returns a product holding it.
-    Box::into_raw(boxed) as i64
+    // A resource handle (see `resource_to_handle`): recognised as a value of its
+    // kind but not owned or freed by scope, which would reclaim the handle when the
+    // std wrapper returns a product holding it.
+    crate::resource_to_handle(boxed)
 }
 
 /// `tls_accept(listener, cert_pem, key_pem) -> stream handle` (0 on failure).
@@ -190,7 +191,7 @@ pub extern "C" fn echo_runtime_tls_accept(listener: i64, cert_pem: i64, key_pem:
             header: tls_stream_header(),
             inner: Some(TlsInner::Server(stream)),
         });
-        Box::into_raw(boxed) as i64
+        crate::resource_to_handle(boxed)
     }
 }
 
@@ -244,7 +245,7 @@ pub extern "C" fn echo_runtime_tls_connect(
         header: tls_stream_header(),
         inner: Some(TlsInner::Client(stream)),
     });
-    Box::into_raw(boxed) as i64
+    crate::resource_to_handle(boxed)
 }
 
 /// `tls_read(stream, limit) -> bytes` (0 on failure / empty).
