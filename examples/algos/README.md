@@ -30,6 +30,7 @@ functions the demos call (`test.bench` via `/ std/test`).
 | [`fizzbuzz.echo`](fizzbuzz.echo) | Classic FizzBuzz (kind codes + print) |
 | [`hanoi.echo`](hanoi.echo) | Tower of Hanoi (recursive move count) |
 | [`digits.echo`](digits.echo) | Digit sum, reverse digits, numeric palindrome |
+| [`receiver_return.echo`](receiver_return.echo) | Benchmark: a method returning `^ .` must cost the same for any receiver graph size |
 
 ## Notes
 

@@ -1,0 +1,86 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg collections
+    seg map
+  bind_dollar
+    name m
+    call
+      field make
+        name map
+  bind_tilde
+    name i
+    number 0
+  loop_while
+    binary Lt
+      name i
+      number 300
+    expr_stmt
+      call
+        field put
+          name m
+        name i
+        binary Mul
+          name i
+          number 2
+    bind_tilde
+      name i
+      binary Add
+        name i
+        number 1
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          field len
+            name m
+  bind_tilde
+    name sum
+    number 0
+  bind_tilde
+    name j
+    number 0
+  loop_while
+    binary Lt
+      name j
+      number 300
+    match
+      call
+        field get
+          name m
+        name j
+      arm_ok v
+        bind_tilde
+          name sum
+          binary Add
+            name sum
+            name v
+      arm_default
+        expr_stmt
+          call
+            field print
+              name io
+            string_rich
+    bind_tilde
+      name j
+      binary Add
+        name j
+        number 1
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name sum

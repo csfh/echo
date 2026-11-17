@@ -1,0 +1,30 @@
+; A callee stores a local list into a list built inline in the caller's struct literal, then
+; returns the receiver: the stored list must outlive the callee (and survive later allocation churn).
+/ std/io
+/ std/str
+
+% bag {
+    ~ items = []
+
+    $ add = () {
+        $ v = [11, 22, 33]
+        $ xs = .items
+        ~ xs[] = v
+        ^ .
+    }
+}
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = [81, 82, 83]
+    ^ a[0] + b[0]
+}
+
+$ b = bag { items: [] }
+b.add()
+~ i = 0
+* i < 50 {
+    $ c = churn()
+    ~ i = i + 1
+}
+io.print(str.from_int(b.items[0][0] + b.items[0][1] + b.items[0][2]))

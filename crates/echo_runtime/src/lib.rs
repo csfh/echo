@@ -1484,11 +1484,13 @@ pub unsafe extern "C" fn echo_runtime_list_push(list: i64, value: i64) {
     if list == 0 {
         return;
     }
+    let handle = list;
     let list = unsafe { &mut *(list as *mut EchoList) };
     if list.header.magic != HEAP_MAGIC || list.header.kind != KIND_LIST {
         return;
     }
     list.elems.push(value);
+    scope::store_barrier(handle, value);
 }
 
 /// Reserve capacity for at least `additional` more pushes (no-op if invalid).
@@ -1518,7 +1520,11 @@ pub extern "C" fn echo_runtime_list_new_empty_lists(n: i64) -> i64 {
     let n = n as usize;
     let mut elems = Vec::with_capacity(n);
     for _ in 0..n {
-        elems.push(echo_runtime_list_new());
+        let inner = echo_runtime_list_new();
+        // The inner lists are allocated here, so they are owned here: the caller
+        // registers only the returned outer list, never its children.
+        scope::echo_runtime_scope_register(inner);
+        elems.push(inner);
     }
     let list = Box::new(EchoList {
         header: list_header(),
@@ -1626,6 +1632,7 @@ pub unsafe extern "C" fn echo_runtime_list_set(list: i64, index: i64, value: i64
     if list == 0 || index < 0 {
         return;
     }
+    let handle = list;
     let list = unsafe { &mut *(list as *mut EchoList) };
     if list.header.magic != HEAP_MAGIC || list.header.kind != KIND_LIST {
         return;
@@ -1633,6 +1640,7 @@ pub unsafe extern "C" fn echo_runtime_list_set(list: i64, index: i64, value: i64
     let i = index as usize;
     if i < list.elems.len() {
         list.elems[i] = value;
+        scope::store_barrier(handle, value);
     }
 }
 
@@ -1728,6 +1736,7 @@ pub unsafe extern "C" fn echo_runtime_struct_set(
     } else {
         st.fields.push((name, value));
     }
+    scope::store_barrier(handle, value);
 }
 
 /// Get field `name` from a struct handle, or 0 if missing / invalid.

@@ -82,7 +82,7 @@ structured MIR
 | `ScopeExit { id }` | Pop frame; release every still-owned handle |
 | `ScopeRegister { value }` | Record fresh allocation as owned by current frame |
 | `ScopePromote { value, target }` | Move ownership to an open ancestor frame |
-| `ScopeDisown { value }` | Drop ownership without free (return transfer) |
+| `ScopeDisown { value }` | Return transfer to the caller's frame (callee-owned part of the graph only) |
 | `ScopeRelease { value }` | Logical release of one value |
 
 **Slice 1:** wrap function root + if/loop/for-in/match arms; register fresh allocs; promote on nested field/list/index/assign escape; exit scopes on return/break/continue edges. **Name-keyed demote is off** under immediate free (UAF on aliases); graph promote is the shipped escape path. Runtime registries: `echo_runtime_scope_*` (ABI v22+).

@@ -38,6 +38,9 @@ When a managed value **escapes** its owning scope **S** into destination scope
    shared roots) are **left unchanged**.
 4. Cycles are safe: each allocation is processed **at most once** per promotion
    (header promotion epoch + work queue).
+5. Promotion only moves ownership **outward**. If the current owner is already
+   older than **T** (or is another thread's value), promotion is a no-op;
+   moving the value inward would free it when the shorter-lived frame exits.
 
 This is **region ownership with graph evacuation**, not tracing GC: no whole-heap
 mark, no concurrent collector, no cycle *collection*. Cost is proportional to the

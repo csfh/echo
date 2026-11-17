@@ -1,0 +1,24 @@
+; A function that wraps its parameter in a list literal must not free the caller's value.
+/ std/io
+/ std/str
+
+$ wrap_read = (g) {
+    $ wrap = [g]
+    ^ wrap[0][1]
+}
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = [81, 82, 83]
+    $ c = [71, 72, 73]
+    ^ a[0] + b[0] + c[0]
+}
+
+$ g = [5, 6, 7]
+$ v = wrap_read(g)
+~ i = 0
+* i < 200 {
+    $ x = churn()
+    ~ i = i + 1
+}
+io.print(str.from_int(v + g[0] + g[1] + g[2]))
