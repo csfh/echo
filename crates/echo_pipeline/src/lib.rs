@@ -20,7 +20,9 @@ use echo_codegen::{decode_ir_artifact, emit_llvm_with, encode_ir_artifact};
 pub use echo_codegen::OptLevel;
 use echo_diagnostics::Diagnostics;
 use echo_hir::{HirExprKind, HirModule, HirStmt, lower_file};
-use echo_mir::{LoweredProgram, MirProgram, ModuleLowerInput, lower_program};
+use echo_mir::{
+    LoweredProgram, MirProgram, ModuleLowerInput, lower_program, refine_cross_module_returns,
+};
 use echo_resolver::{
     CheckCacheOutcome, ProjectChecked, ResolveParseCacheStats, check_entry_with_overlays,
     module_bind_name,
@@ -381,7 +383,7 @@ pub fn lower_to_mir(product: &AnalysisProduct) -> Result<LoweredProgram, Diagnos
         return Err(product.diagnostics.clone());
     }
 
-    let inputs: Vec<ModuleLowerInput> = product
+    let mut inputs: Vec<ModuleLowerInput> = product
         .modules
         .iter()
         .map(|m| ModuleLowerInput {
@@ -393,6 +395,7 @@ pub fn lower_to_mir(product: &AnalysisProduct) -> Result<LoweredProgram, Diagnos
         })
         .collect();
 
+    refine_cross_module_returns(&mut inputs);
     let lowered = lower_program(product.entry.clone(), &inputs);
     if lowered.diagnostics.error_count() > 0 {
         return Err(lowered.diagnostics);

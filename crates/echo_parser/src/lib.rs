@@ -202,6 +202,41 @@ mod tests {
         parse(map.get(id).unwrap())
     }
 
+    /// A postfix call/field/index expression spans exactly its own source text:
+    /// from the start of the callee to the closing bracket. Zero-argument calls
+    /// used to start at byte 0, and calls with arguments stopped before `)`, which
+    /// put every diagnostic on a call at the wrong place.
+    #[test]
+    fn postfix_expression_spans_cover_their_own_text() {
+        let cases = [
+            "foo()",
+            "foo(1)",
+            "foo(1, 2)",
+            "a.b()",
+            "a.b(c)",
+            "a.b().c()",
+            "xs[0]",
+            "a.b[1](2)",
+        ];
+        for text in cases {
+            // Padding before the expression: a wrong start of 0 would show here.
+            let src = format!("$ pad = 1\n$ pad2 = 2\n$ r = {text}\n");
+            let parsed = parse_str(&src);
+            let file = parsed.file.expect("parses");
+            let Some(Stmt::Bind(bind)) = file.stmts.last() else {
+                panic!("no bind in {src:?}");
+            };
+            let expr = bind.init.as_ref().expect("initializer");
+            let span = expr.span();
+            let start = src.find(text).unwrap() as u32;
+            assert_eq!(
+                (span.start.0, span.end.0),
+                (start, start + text.len() as u32),
+                "span of `{text}`"
+            );
+        }
+    }
+
     #[test]
     fn parse_cache_hit_roundtrip() {
         let mut root = std::env::temp_dir();

@@ -1066,23 +1066,32 @@ fn expr_parser<'a>(
             .separated_by(just(TokenKind::Comma))
             .delimited_by(just(TokenKind::LParen), just(TokenKind::RParen));
 
+        // Each postfix operation carries its own source span (`(..)`, `.name`, `[..]`),
+        // so a call's span covers the closing paren and a zero-argument call is not
+        // stretched back to the start of the file.
         let postfix = atom
             .clone()
             .then(
                 choice((
-                    call_args.map(|args| Postfix::Call(args)),
+                    call_args.map_with_span(move |args, span| {
+                        (Postfix::Call(args), sp(source_id, span))
+                    }),
                     just(TokenKind::Dot)
                         .ignore_then(ident.clone())
-                        .map(Postfix::Field),
+                        .map_with_span(move |field, span| {
+                            (Postfix::Field(field), sp(source_id, span))
+                        }),
                     expr.clone()
                         .delimited_by(just(TokenKind::LBracket), just(TokenKind::RBracket))
-                        .map(Postfix::Index),
+                        .map_with_span(move |index, span| {
+                            (Postfix::Index(index), sp(source_id, span))
+                        }),
                 ))
                 .repeated(),
             )
             .map(move |(base, ops)| {
-                ops.into_iter().fold(base, |base, op| {
-                    let span = merge_span(source_id, base.span(), op.span(source_id));
+                ops.into_iter().fold(base, |base, (op, op_span)| {
+                    let span = merge_span(source_id, base.span(), op_span);
                     match op {
                         Postfix::Call(args) => Expr::Call {
                             callee: Box::new(base),
@@ -1403,20 +1412,4 @@ enum Postfix {
     Call(Vec<Expr>),
     Field(Ident),
     Index(Expr),
-}
-
-impl Postfix {
-    fn span(&self, source_id: echo_source::SourceId) -> Span {
-        match self {
-            Postfix::Call(args) => {
-                if let Some(last) = args.last() {
-                    last.span()
-                } else {
-                    Span::new(source_id, BytePos(0), BytePos(0))
-                }
-            }
-            Postfix::Field(i) => i.span,
-            Postfix::Index(e) => e.span(),
-        }
-    }
 }

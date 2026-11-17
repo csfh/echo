@@ -1,0 +1,19 @@
+; The receiver's struct type is not known statically (it comes from a function value call), so `v.len()`
+; is a call through a function field. `counter` has no `len`: that must stop the program with a message,
+; never evaluate to a silent 0.
+/ std/io
+
+% counter {
+    ~ n = 0
+}
+
+$ ask = (f) {
+    $ v = f()
+    ^ v.len()
+}
+
+io.print("start")
+$ r = ask(() {
+    ^ counter { n: 1 }
+})
+io.print("unreachable")

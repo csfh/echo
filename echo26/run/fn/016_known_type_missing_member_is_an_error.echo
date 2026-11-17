@@ -1,0 +1,11 @@
+; `counter` is known and has neither a method nor a function field `len`: a compile error, not a
+; silent call through a missing field.
+/ std/io
+
+% counter {
+    ~ n = 0
+}
+
+$ c = counter { n: 1 }
+io.print("never")
+$ r = c.len()

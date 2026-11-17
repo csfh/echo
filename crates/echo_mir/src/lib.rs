@@ -419,6 +419,60 @@ pub struct ModuleLowerInput {
     pub exports: Vec<String>,
 }
 
+/// Does module `dep` belong to the import root `root` (a file, or a folder module)?
+fn module_in_import_root(dep: &ModuleLowerInput, root: &Path) -> bool {
+    dep.path == root || dep.path.parent() == Some(root) || dep.path.starts_with(root)
+}
+
+/// Struct sets returned by the free functions `m` imports, keyed
+/// `"{import_name}.{symbol}"` (the qualified form `module.fn()` lowers to).
+fn imported_free_fn_returns(
+    m: &ModuleLowerInput,
+    all: &[ModuleLowerInput],
+) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for (import_name, root) in &m.imports {
+        for dep in all.iter().filter(|d| module_in_import_root(d, root)) {
+            for f in &dep.hir.bodies {
+                if f.receiver_struct.is_none()
+                    && !f.returns_structs.is_empty()
+                    && dep.exports.iter().any(|e| e == &f.symbol)
+                {
+                    out.insert(
+                        format!("{import_name}.{}", f.symbol),
+                        f.returns_structs.clone(),
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Infer which struct type each function returns across the **whole program**.
+///
+/// Method dispatch needs the receiver's `%` type. HIR lowering infers a function's
+/// returned struct per module, so `^ map.make()` (an imported call) or a function
+/// that returns another module's result stayed untyped, and `f().len()` silently
+/// fell back to a call through a function field. Run this on the module inputs
+/// before [`lower_program`]: every consumer of `HirBody::returns_structs` (method
+/// targets, `__fnret_*` seeding, parameter typing) then sees the refined facts.
+pub fn refine_cross_module_returns(modules: &mut [ModuleLowerInput]) {
+    loop {
+        let imported: Vec<HashMap<String, Vec<String>>> = modules
+            .iter()
+            .map(|m| imported_free_fn_returns(m, modules))
+            .collect();
+        let mut changed = false;
+        for (m, imported) in modules.iter_mut().zip(imported) {
+            changed |= echo_hir::refine_returns_structs(&mut m.hir.bodies, &imported);
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// Resolve an import target root + export name to the defining `.echo` file path.
 ///
 /// Folder modules (`std/net/tcp/`) map the import to a directory; free functions
@@ -1781,9 +1835,7 @@ fn seed_fn_return_struct_types(
         }
     }
     for (import_name, root) in &module.imports {
-        for dep in all.iter().filter(|m| {
-            &m.path == root || m.path.parent() == Some(root.as_path()) || m.path.starts_with(root)
-        }) {
+        for dep in all.iter().filter(|m| module_in_import_root(m, root)) {
             for f in &dep.hir.bodies {
                 if f.returns_structs.len() == 1 {
                     let st = &f.returns_structs[0];
@@ -3455,6 +3507,24 @@ fn lower_expr(
                     args: a,
                     ret,
                 });
+            }
+            // No method: only a function-valued *field* can be called this way. When the
+            // receiver's `%` type is known and has no such field either, this is a
+            // mistake, not a dynamic call: fail at compile time instead of calling
+            // through a missing field.
+            if let Some(st) = &struct_name {
+                let known = fields.contains_key(st) || methods.contains_key(st);
+                let has_field = fields.get(st).is_some_and(|f| f.contains_key(method));
+                if known && !has_field {
+                    diags.push(
+                        Diagnostic::error(format!(
+                            "`{st}` has no method or function field `{method}`"
+                        ))
+                        .with_code("cg-method")
+                        .with_span(e.span),
+                    );
+                    return None;
+                }
             }
             // Field function value: `b.f(args)` → call through `b.f`.
             let base = lower_expr(

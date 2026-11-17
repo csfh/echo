@@ -1,0 +1,178 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg collections
+    seg map
+  bind_dollar
+    name direct
+    fn
+      return
+        call
+          field make
+            name map
+  bind_dollar
+    name via_local
+    fn
+      bind_tilde
+        name m
+        call
+          field make
+            name map
+      expr_stmt
+        call
+          field put
+            name m
+          number 1
+          number 10
+      return
+        name m
+  bind_dollar
+    name chained
+    fn
+      return
+        call
+          name via_local
+  bind_dollar
+    name built
+    fn
+      param n
+      bind_tilde
+        name m
+        call
+          field make
+            name map
+      bind_tilde
+        name i
+        number 0
+      loop_while
+        binary Lt
+          name i
+          name n
+        expr_stmt
+          call
+            field put
+              name m
+            name i
+            binary Mul
+              name i
+              number 2
+        bind_tilde
+          name i
+          binary Add
+            name i
+            number 1
+      return
+        name m
+  bind_dollar
+    name show
+    fn
+      param m
+      param k
+      match
+        call
+          field get
+            name m
+          name k
+        arm_ok v
+          expr_stmt
+            call
+              field print
+                name io
+              call
+                field from_int
+                  name str
+                name v
+        arm_default
+          expr_stmt
+            call
+              field print
+                name io
+              string_rich
+  bind_dollar
+    name a
+    call
+      name direct
+  expr_stmt
+    call
+      field put
+        name a
+      number 5
+      number 50
+  bind_dollar
+    name la
+    call
+      field len
+        name a
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name la
+  bind_dollar
+    name b
+    call
+      name via_local
+  bind_dollar
+    name lb
+    call
+      field len
+        name b
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name lb
+  expr_stmt
+    call
+      name show
+      name b
+      number 1
+  bind_dollar
+    name c
+    call
+      name chained
+  expr_stmt
+    call
+      name show
+      name c
+      number 1
+  bind_dollar
+    name d
+    call
+      name built
+      number 20
+  bind_dollar
+    name ld
+    call
+      field len
+        name d
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name ld
+  expr_stmt
+    call
+      name show
+      name d
+      number 19
+  expr_stmt
+    call
+      name show
+      name d
+      number 20

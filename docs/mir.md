@@ -157,6 +157,27 @@ shape or lowering meaning changes ([`incremental.md`](incremental.md)).
   (not the call-site module). Duplicate members are rejected earlier by resolve
   merge (`res-struct-dup-member`).
 
+### Receiver type, return types, and what a method call may fall back to
+
+A method is resolved from the receiver's `%` type. A function's returned struct
+type (`HirBody::returns_structs`) is inferred from its `^` values: a struct
+literal, a call to a function with a known struct type (**including an imported
+`module.fn()`**), or a local bound to one. HIR does this per module;
+`echo_mir::refine_cross_module_returns` repeats it over the whole program (run by
+the pipeline and the playground host before `lower_program`) so imported calls
+and chains of functions resolve. Methods that return the receiver (`^ .`) keep
+their own typing.
+
+When no method matches, `b.f(args)` may only mean *call the function stored in
+field `f`*:
+
+- receiver type **known** and it has no field `f` either: compile error
+  `cg-method` (`` `T` has no method or function field `f` ``);
+- receiver type **unknown** (a value from a call through a function value, say):
+  indirect call through the field; if the field is missing or null the program
+  **aborts** with `` `f` is not a method of this value and not a function field ``.
+  A null function value never evaluates to `0`.
+
 ## Structural products (`{}`)
 
 Anonymous `{ k: v, … }` lowers as HIR/MIR struct lit with empty type name

@@ -22,20 +22,20 @@ pub const CACHE_FORMAT_VERSION: u32 = 2; // phase blobs live under compiler-stam
 // --- Per-component schema versions (bump when that layer's cacheable output changes) ---
 
 pub const LEXER_VERSION: u32 = 3; // lex-escape on unknown rich escapes
-pub const PARSER_VERSION: u32 = 8; // `/ ../name` parent-relative import segments
+pub const PARSER_VERSION: u32 = 9; // postfix call/field/index spans cover their own text
 pub const AST_SCHEMA_VERSION: u32 = 6; // ImportPathSeg::DotDot
 pub const INDEX_VERSION: u32 = 3; // PathSeg::DotDot
 pub const INDEX_SCHEMA_VERSION: u32 = 3; // PathSeg::DotDot
 pub const RESOLVER_VERSION: u32 = 5; // `/ ../name` from importer directory
 pub const RESOLVE_SCHEMA_VERSION: u32 = 1;
 pub const SEMANTICS_VERSION: u32 = 20; // # const duration/bytes/locator lits
-pub const HIR_LOWERER_VERSION: u32 = 17; // free-fn returns_structs via local name ^ m
+pub const HIR_LOWERER_VERSION: u32 = 18; // returns_structs refined across modules; methods too
 pub const HIR_SCHEMA_VERSION: u32 = 4; // HirExprKind::Range
 /// Bumped when MIR handoff meaning changes (CFG/SSA/for-in, method fallthrough, …).
-pub const MIR_LOWERER_VERSION: u32 = 33; // # const duration/bytes/locator fold
+pub const MIR_LOWERER_VERSION: u32 = 34; // cross-module return types; cg-method for a known type without the member
 pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
-pub const CODEGEN_VERSION: u32 = 24; // AOT/JIT backend follows -O level
+pub const CODEGEN_VERSION: u32 = 25; // null function value aborts instead of evaluating to 0
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
 /// Bumped when runtime deep eq / identity eq / locator heap changes.
 pub const RUNTIME_ABI_VERSION: u32 = 66; // + runtime.hash_key (native SipHash-2-4 for hash tables)
