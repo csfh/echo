@@ -45,7 +45,16 @@ fn registry() -> MutexGuard<'static, Registry> {
 #[inline]
 pub(crate) fn note_heap_alloc(handle: i64) {
     if handle != 0 {
-        registry().live.insert(handle);
+        let mut r = registry();
+        r.live.insert(handle);
+        // The handle is live right now and this thread is about to use it (scope_register,
+        // the first probe): seed the cache so that probe skips the lock. `FREE_GEN` only
+        // changes under this lock, so the generation read here is exact; a free on any thread
+        // afterwards changes it and the entry is reverified.
+        LOCAL.with(|l| {
+            let foreign = FREE_GEN.load(Ordering::Relaxed).wrapping_sub(l.frees.get());
+            l.slots[verified_slot(handle)].set((handle, foreign));
+        });
     }
 }
 
@@ -2551,7 +2560,11 @@ mod tests {
         std::thread::spawn(move || free_handle::<EchoList>(h))
             .join()
             .expect("freeing thread");
-        assert!(!is_live_heap(h), "stale cache entry survived a free");
+        // The address is dead unless another test thread has since allocated there (the
+        // allocator reuses blocks at once, and tests run in parallel). What must hold is that
+        // the cache agrees with the registry: a stale entry would say "live" every time.
+        let agrees = (0..200).any(|_| is_live_heap(h) == registry().live.contains(&h));
+        assert!(agrees, "stale cache entry survived a free");
     }
 
     /// Resource handles (never owned or freed by scope) are still values of their

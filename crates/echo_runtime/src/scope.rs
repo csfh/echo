@@ -100,7 +100,7 @@ pub extern "C" fn echo_runtime_scope_register(handle: i64) {
     STATE.with(|c| {
         let mut st = c.borrow_mut();
         // Address reuse after free: drop tombstone and re-home as a new live object.
-        st.dead.remove(&handle);
+        clear_tombstone(&mut st, handle);
         if st.owner.contains_key(&handle) {
             // Already owned (alias or re-register) — keep single owner.
             return;
@@ -120,6 +120,14 @@ pub extern "C" fn echo_runtime_scope_register(handle: i64) {
 /// keeps a handle after the memory is freed, so a fresh allocation on a recycled
 /// address inherits a stale one. Claiming code treats such a handle as live (and
 /// clears the stale tombstone); it skips only real pending frees.
+/// Forget a stale tombstone for `handle` (a fresh life of a recycled address).
+#[inline]
+fn clear_tombstone(st: &mut ScopeState, handle: i64) {
+    if !st.dead.is_empty() {
+        st.dead.remove(&handle);
+    }
+}
+
 fn pending_free(st: &ScopeState, handle: i64) -> bool {
     st.dead.contains(&handle) && st.deferred.contains(&handle)
 }
@@ -134,20 +142,30 @@ fn pending_free(st: &ScopeState, handle: i64) -> bool {
 /// stops at allocations that already have an owner, so it only visits what it
 /// adopts (plus the immediate scalars of those nodes).
 fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize) {
+    // Leaves (strings, bytes, floats, ...) are the common case and have nothing to adopt: skip
+    // the epoch, the header mark and the queue (which allocates on its first push).
+    let mut root_children = child_candidates(root);
+    if root_children.is_empty() {
+        return;
+    }
     let epoch = next_epoch();
     let mut queue = VecDeque::new();
-    if mark_epoch(root, epoch) {
-        queue.push_back(root);
-    }
+    mark_epoch(root, epoch);
+    queue.push_back(root);
     while let Some(h) = queue.pop_front() {
-        for child in child_candidates(h) {
+        let children = if h == root {
+            std::mem::take(&mut root_children)
+        } else {
+            child_candidates(h)
+        };
+        for child in children {
             if st.owner.contains_key(&child) || pending_free(st, child) {
                 continue;
             }
             if !is_managed_handle(child) || !mark_epoch(child, epoch) {
                 continue;
             }
-            st.dead.remove(&child);
+            clear_tombstone(st, child);
             st.stack[idx].owned.insert(child);
             st.owner.insert(child, idx);
             queue.push_back(child);
@@ -211,9 +229,7 @@ pub extern "C" fn echo_runtime_scope_promote_graph(handle: i64, target_id: i64) 
     let target_id = target_id as u32;
     STATE.with(|c| {
         let mut st = c.borrow_mut();
-        if st.dead.contains(&handle) {
-            st.dead.remove(&handle);
-        }
+        clear_tombstone(&mut st, handle);
         let Some(target_idx) = st.stack.iter().rposition(|f| f.id == target_id) else {
             eprintln!("echo: promote to non-open scope {target_id}");
             std::process::exit(1);
@@ -511,7 +527,7 @@ fn claim_for_container(st: &mut ScopeState, root: i64, c_idx: usize) {
             Some(idx) if idx <= c_idx => continue, // as long-lived as the container
             Some(_) => rehome(st, h, c_idx),
             None => {
-                st.dead.remove(&h); // stale tombstone from an earlier life of the address
+                clear_tombstone(st, h); // stale tombstone from an earlier life of the address
                 st.stack[c_idx].owned.insert(h);
                 st.owner.insert(h, c_idx);
             }
@@ -744,9 +760,8 @@ pub extern "C" fn echo_runtime_scope_exit(id: i64) {
             );
             std::process::exit(1);
         }
-        // Release in reverse insertion order approximation: iterate owned set.
-        let owned: Vec<i64> = frame.owned.into_iter().collect();
-        for h in owned {
+        // The frame is already popped, so its set can be drained in place (no copy).
+        for h in frame.owned {
             logical_release(&mut st, h, /*defer_heavy*/ false);
         }
     });
@@ -760,6 +775,8 @@ pub extern "C" fn echo_runtime_scope_drain_deferred() {
         let batch = std::mem::take(&mut st.deferred);
         for h in batch {
             physical_free(h);
+            // Freed: the tombstone's job (marking a pending free) is over.
+            st.dead.remove(&h);
         }
     });
 }
@@ -768,20 +785,24 @@ fn logical_release(st: &mut ScopeState, handle: i64, defer_heavy: bool) {
     if handle == 0 {
         return;
     }
-    if !st.dead.insert(handle) {
-        // Already logically dead — ignore (alias-safe).
+    // Already logically released and waiting for its deferred free: ignore (alias-safe).
+    // `dead` holds only such handles (see below), so on the immediate-free path it is almost
+    // always empty and this costs one length check.
+    if !st.dead.is_empty() && st.dead.contains(&handle) {
         return;
     }
-    st.owner.remove(&handle);
-    // Scrub from every open frame (safe after scope_exit already popped its frame).
-    for f in st.stack.iter_mut() {
-        f.owned.remove(&handle);
-    }
+    // Leave the owner's frame only (the owner map says which one). A handle with no owner is
+    // scrubbed from every open frame: `disown_one` keeps that defensive fallback.
+    disown_one(st, handle);
     // Slice-2: immediate physical free on scope exit / release. Enqueue only when
     // callers request batching (`enqueue_release` / defer_heavy). Promote/exit
     // coverage is precise enough that process-lived deferral is no longer the
     // steady state for values whose ownership ended.
     if defer_heavy {
+        // The tombstone exists to tell a deferred free that is still pending from a recycled
+        // address. An immediate free needs none (the memory is gone before anything can
+        // reuse it), and the tombstone hash operations were a fixed cost on every release.
+        st.dead.insert(handle);
         st.deferred.push(handle);
     } else {
         physical_free(handle);
@@ -1826,5 +1847,49 @@ mod tests {
         assert!(!crate::is_live_heap(file), "fs file must be freed");
         let _ = std::fs::remove_file(&tmp);
         test_reset();
+    }
+
+    /// Cost breakdown of one allocation's life (`cargo test --release -p echo_runtime
+    /// alloc_cost_breakdown -- --ignored --nocapture`). Prints ns per operation.
+    #[test]
+    #[ignore]
+    fn alloc_cost_breakdown() {
+        use std::time::Instant;
+        const N: u64 = 2_000_000;
+        let time = |label: &str, f: &mut dyn FnMut()| {
+            let t = Instant::now();
+            for _ in 0..N {
+                f();
+            }
+            let ns = t.elapsed().as_nanos() as f64 / N as f64;
+            println!("{label:44} {ns:7.1} ns");
+        };
+        let src = vec![1u8, 2, 3, 4];
+        time("Vec<u8> alloc+free (malloc floor)", &mut || {
+            std::hint::black_box(src.clone());
+        });
+        time("bytes_to_handle + free_handle (registry only)", &mut || {
+            let h = crate::bytes_to_handle(src.clone());
+            crate::free_handle::<crate::EchoBytes>(h);
+        });
+        echo_runtime_scope_enter(1);
+        time("scope enter + exit (empty frame)", &mut || {
+            echo_runtime_scope_enter(2);
+            echo_runtime_scope_exit(2);
+        });
+        time("full: enter + alloc + register + exit", &mut || {
+            echo_runtime_scope_enter(2);
+            let h = crate::bytes_to_handle(src.clone());
+            echo_runtime_scope_register(h);
+            echo_runtime_scope_exit(2);
+        });
+        time("is_handle on a live handle (cache hit)", &mut || {
+            let h = crate::bytes_to_handle(src.clone());
+            for _ in 0..1 {
+                std::hint::black_box(crate::is_handle(h));
+            }
+            crate::free_handle::<crate::EchoBytes>(h);
+        });
+        echo_runtime_scope_exit(1);
     }
 }

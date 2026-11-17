@@ -262,10 +262,20 @@ foreign.** Breaking it is a use-after-free: an unowned container used to hide a
 key owned by a loop iteration, so the key was freed while the map still pointed
 at it.
 
-`dead` tombstones outlive the physical free, so a fresh allocation on a recycled
-address inherits a stale one. Claiming and adoption skip an object only when it is
-really pending a deferred free (tombstone **and** in the deferred list), and clear
-a stale tombstone otherwise.
+`dead` tombstones mark a handle that is logically released and **waiting for a deferred
+free**. They are recorded only when a free is deferred and dropped when the deferred free
+runs; an immediate free (every scope exit) records none, because the memory is gone before
+anything can reuse the address. A tombstone that does outlive its free (a recycled address)
+is cleared where an object is registered, adopted or claimed, and an object is skipped only
+when it is really pending (tombstone **and** in the deferred list).
+
+**Cost of an allocation's life** (release build, `alloc_cost_breakdown`, an ignored test in
+`scope.rs`): malloc ~5 ns, registry insert + remove ~27 ns, empty scope enter/exit ~8 ns,
+whole life through `scope_register` and `scope_exit` ~60 ns. What keeps it low: a release
+leaves only its owner's frame (the `owner` map names it) instead of scrubbing every open
+frame; an exiting frame is drained in place; leaves (strings, bytes, floats) skip adoption;
+`note_heap_alloc` seeds the per-thread verified cache so the first probe skips the lock; and
+the tombstone hash operations only happen when a free is deferred.
 
 **Names and scopes (lifetime pass).** A block owns the names it introduces; leaving the
 block forgets them (`Ctx::close_scope`). Two sibling blocks may therefore each bind the same
