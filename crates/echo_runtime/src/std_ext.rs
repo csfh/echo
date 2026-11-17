@@ -726,7 +726,7 @@ mod tests {
         assert_eq!(string_data(enc).as_deref(), Some("4869"));
         let dec = echo_runtime_hex_decode(enc);
         assert_ne!(dec, 0);
-        assert_eq!(unsafe { echo_runtime_bytes_len(dec) }, 2);
+        assert_eq!(echo_runtime_bytes_len(dec), 2);
     }
 
     #[test]
@@ -746,14 +746,14 @@ mod tests {
         assert_eq!(string_data(enc).as_deref(), Some("aGk="));
         let dec = echo_runtime_base64_decode(enc);
         assert_ne!(dec, 0);
-        assert_eq!(unsafe { echo_runtime_bytes_len(dec) }, 2);
+        assert_eq!(echo_runtime_bytes_len(dec), 2);
     }
 
     #[test]
     fn csprng_fill_nonzero_len() {
         let h = echo_runtime_crypto_random_bytes(16);
         assert_ne!(h, 0);
-        assert_eq!(unsafe { echo_runtime_bytes_len(h) }, 16);
+        assert_eq!(echo_runtime_bytes_len(h), 16);
     }
 
     #[test]
@@ -761,8 +761,8 @@ mod tests {
         // e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
         let h = echo_runtime_sha256(s(""));
         assert_ne!(h, 0);
-        assert_eq!(unsafe { echo_runtime_bytes_len(h) }, 32);
-        assert_eq!(unsafe { echo_runtime_bytes_get(h, 0) }, 0xe3);
+        assert_eq!(echo_runtime_bytes_len(h), 32);
+        assert_eq!(echo_runtime_bytes_get(h, 0), 0xe3);
     }
 
     #[test]

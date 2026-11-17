@@ -524,11 +524,6 @@ pub(crate) fn is_handle(v: i64) -> bool {
     verified_live(v) || registry().resources.contains(&v)
 }
 
-/// [`is_handle`] for two values (equality compares pairs).
-pub(crate) fn handle_pair(a: i64, b: i64) -> (bool, bool) {
-    (is_handle(a), is_handle(b))
-}
-
 /// `v` as `&T` if it is a handle whose header says `kind`; otherwise `None`.
 ///
 /// The one place a handle is turned into a typed reference: callers cannot skip
