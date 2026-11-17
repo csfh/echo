@@ -15,9 +15,13 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 ///
 /// Process-global: `+` task bodies run on the worker pool, and natives such as
 /// `json_stringify` consult this set on the joining thread.
-static LIVE_HEAP: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+///
+/// Keys are handles (pointers), so the set uses the cheap handle hasher: this lookup
+/// sits on every `==` between non-identical values and on key hashing.
+static LIVE_HEAP: LazyLock<Mutex<HashSet<i64, scope::HandleBuild>>> =
+    LazyLock::new(|| Mutex::new(HashSet::default()));
 
-fn live_heap() -> MutexGuard<'static, HashSet<i64>> {
+fn live_heap() -> MutexGuard<'static, HashSet<i64, scope::HandleBuild>> {
     LIVE_HEAP
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -403,6 +407,26 @@ pub(crate) unsafe fn header_at(v: i64) -> Option<*const HeapHeader> {
     Some(p)
 }
 
+/// True if `v` is a handle this runtime allocated and has not freed.
+///
+/// For values that may be **either** an integer or a handle (reflection, map/set
+/// keys): unlike [`header_at`] this never dereferences `v`. An aligned integer
+/// such as `1 << 40` looks like a pointer to `header_at` and crashes the process;
+/// here it is only looked up in the live set. Small integers skip the lookup.
+pub(crate) fn is_handle(v: i64) -> bool {
+    (v as u64) >= 4096 && is_live_heap(v)
+}
+
+/// [`is_handle`] for two values under one lock (equality compares pairs).
+pub(crate) fn handle_pair(a: i64, b: i64) -> (bool, bool) {
+    let (pa, pb) = ((a as u64) >= 4096, (b as u64) >= 4096);
+    if !pa && !pb {
+        return (false, false);
+    }
+    let live = live_heap();
+    (pa && live.contains(&a), pb && live.contains(&b))
+}
+
 /// Abort the process with a UTF-8 message. Called from generated IR.
 ///
 /// # Safety
@@ -781,6 +805,9 @@ pub extern "C" fn echo_runtime_bytes_from_i64(n: i64) -> i64 {
 pub const REFLECT_KIND_INT: i64 = 0;
 
 fn reflect_kind_code(v: i64) -> i64 {
+    if !is_handle(v) {
+        return REFLECT_KIND_INT;
+    }
     let Some(h) = (unsafe { header_at(v) }) else {
         return REFLECT_KIND_INT;
     };
@@ -827,13 +854,14 @@ pub extern "C" fn echo_runtime_reflect_kind_name(v: i64) -> i64 {
 /// Distinct kinds never share a key-bytes prefix, so `1` and `"1"` hash apart.
 #[unsafe(no_mangle)]
 pub extern "C" fn echo_runtime_reflect_key_bytes(v: i64) -> i64 {
-    if let Some(s) = string_data(v) {
+    let handle = is_handle(v);
+    if let Some(s) = handle.then(|| string_data(v)).flatten() {
         let mut out = Vec::with_capacity(1 + s.len());
         out.push(KIND_STRING as u8);
         out.extend_from_slice(s.as_bytes());
         return bytes_to_handle(out);
     }
-    if let Some(b) = bytes_data(v) {
+    if let Some(b) = handle.then(|| bytes_data(v)).flatten() {
         let mut out = Vec::with_capacity(1 + b.len());
         out.push(KIND_BYTES as u8);
         out.extend_from_slice(&b);
@@ -1281,6 +1309,14 @@ fn deep_eq(a: i64, b: i64) -> bool {
     // Same handle is always deep-equal (and avoids re-entrancy cost).
     if a == b {
         return true;
+    }
+    // Operands may be integers or handles. An integer that looks like a pointer
+    // (8-aligned, >= 4096) must never be dereferenced by the probes below, so
+    // decide everything that does not need a heap value first.
+    match handle_pair(a, b) {
+        (false, false) => return false, // two different plain values
+        (true, false) | (false, true) => return false, // heap value vs plain value
+        (true, true) => {}
     }
     match (string_as_str(a), string_as_str(b)) {
         (Some(sa), Some(sb)) => return sa == sb,
@@ -2280,6 +2316,32 @@ mod tests {
             string_data(echo_runtime_str_from_duration(0)).as_deref(),
             Some("0s")
         );
+    }
+
+    /// Integers that look like pointers (8-aligned, >= 4096) are plain values:
+    /// comparing two different ones, or one against a handle, must not dereference
+    /// them (two map keys meeting in one chain used to crash the process).
+    #[test]
+    fn deep_eq_never_dereferences_integers() {
+        let a = 1i64 << 40;
+        let b = 2i64 << 40;
+        assert_eq!(echo_runtime_eq(a, b), 0);
+        assert_eq!(echo_runtime_ne(a, b), 1);
+        assert_eq!(echo_runtime_eq(a, a), 1);
+        assert_eq!(echo_runtime_eq(i64::MIN, i64::MAX), 0);
+        assert_eq!(echo_runtime_eq(i64::MIN, 1 << 62), 0);
+        assert_eq!(echo_runtime_eq(-8, -16), 0);
+        let list = echo_runtime_list_new();
+        assert_eq!(echo_runtime_eq(a, list), 0, "int vs heap value");
+        assert_eq!(echo_runtime_eq(list, a), 0, "heap value vs int");
+        let s1 = string_to_handle("same".to_string());
+        let s2 = string_to_handle("same".to_string());
+        assert_eq!(
+            echo_runtime_eq(s1, s2),
+            1,
+            "strings still compare by content"
+        );
+        assert_eq!(echo_runtime_eq(s1, a), 0);
     }
 
     #[test]

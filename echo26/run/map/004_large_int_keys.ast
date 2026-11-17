@@ -1,0 +1,104 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg collections
+    seg map
+  bind_dollar
+    name show
+    fn
+      param m
+      param k
+      match
+        call
+          field get
+            name m
+          name k
+        arm_ok v
+          expr_stmt
+            call
+              field print
+                name io
+              call
+                field from_int
+                  name str
+                name v
+        arm_default
+          expr_stmt
+            call
+              field print
+                name io
+              string_rich
+  bind_dollar
+    name m
+    call
+      field make
+        name map
+  expr_stmt
+    call
+      field put
+        name m
+      number 1099511627776
+      number 1
+  expr_stmt
+    call
+      field put
+        name m
+      number 4611686018427387904
+      number 2
+  expr_stmt
+    call
+      field put
+        name m
+      binary Sub
+        number 0
+        number 4611686018427387904
+      number 3
+  expr_stmt
+    call
+      field put
+        name m
+      number 1099511627777
+      number 4
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          field len
+            name m
+  expr_stmt
+    call
+      name show
+      name m
+      number 1099511627776
+  expr_stmt
+    call
+      name show
+      name m
+      number 4611686018427387904
+  expr_stmt
+    call
+      name show
+      name m
+      binary Sub
+        number 0
+        number 4611686018427387904
+  expr_stmt
+    call
+      name show
+      name m
+      number 1099511627777
+  expr_stmt
+    call
+      name show
+      name m
+      number 1099511627784

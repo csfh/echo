@@ -1,0 +1,27 @@
+; Integers that look like heap pointers (8-aligned, >= 4096) are plain keys: never dereferenced.
+/ std/io
+/ std/str
+/ std/collections/map
+
+$ show = (m, k) {
+    | m.get(k) {
+        $ v {
+            io.print(str.from_int(v))
+        }
+        : {
+            io.print("miss")
+        }
+    }
+}
+
+$ m = map.make()
+m.put(1099511627776, 1)
+m.put(4611686018427387904, 2)
+m.put(0 - 4611686018427387904, 3)
+m.put(1099511627777, 4)
+io.print(str.from_int(m.len()))
+show(m, 1099511627776)
+show(m, 4611686018427387904)
+show(m, 0 - 4611686018427387904)
+show(m, 1099511627777)
+show(m, 1099511627784)

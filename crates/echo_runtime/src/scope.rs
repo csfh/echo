@@ -26,7 +26,7 @@ use crate::{
 /// one multiplicative mix is enough; std's SipHash made every ownership lookup
 /// (register, store barrier, return transfer, exit) several times slower.
 #[derive(Default)]
-struct HandleHasher(u64);
+pub(crate) struct HandleHasher(u64);
 
 impl Hasher for HandleHasher {
     fn finish(&self) -> u64 {
@@ -46,7 +46,7 @@ impl Hasher for HandleHasher {
     }
 }
 
-type HandleBuild = BuildHasherDefault<HandleHasher>;
+pub(crate) type HandleBuild = BuildHasherDefault<HandleHasher>;
 type HandleMap<V> = HashMap<i64, V, HandleBuild>;
 type HandleSet = HashSet<i64, HandleBuild>;
 

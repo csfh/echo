@@ -1,0 +1,43 @@
+; 299 pointer-like integer keys (multiples of 1 << 40) share bucket chains: equality must not dereference them.
+/ std/io
+/ std/str
+/ std/collections/map
+
+$ m = map.make()
+~ i = 1
+* i < 300 {
+    m.put(i * 1099511627776, i)
+    ~ i = i + 1
+}
+io.print(str.from_int(m.len()))
+~ sum = 0
+~ hits = 0
+~ j = 1
+* j < 300 {
+    | m.get(j * 1099511627776) {
+        $ v {
+            ~ sum = sum + v
+            ~ hits = hits + 1
+        }
+        : {
+            io.print("miss")
+        }
+    }
+    ~ j = j + 1
+}
+io.print(str.from_int(hits))
+io.print(str.from_int(sum))
+~ misses = 0
+~ k = 1
+* k < 50 {
+    | m.get(k * 1099511627776 + 8) {
+        $ v {
+            io.print("unexpected hit")
+        }
+        : {
+            ~ misses = misses + 1
+        }
+    }
+    ~ k = k + 1
+}
+io.print(str.from_int(misses))
