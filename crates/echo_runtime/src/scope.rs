@@ -115,6 +115,15 @@ pub extern "C" fn echo_runtime_scope_register(handle: i64) {
     });
 }
 
+/// True only for an allocation that was logically released and is still waiting
+/// for its deferred physical free. A tombstone alone does not mean that: `dead`
+/// keeps a handle after the memory is freed, so a fresh allocation on a recycled
+/// address inherits a stale one. Claiming code treats such a handle as live (and
+/// clears the stale tombstone); it skips only real pending frees.
+fn pending_free(st: &ScopeState, handle: i64) -> bool {
+    st.dead.contains(&handle) && st.deferred.contains(&handle)
+}
+
 /// Own every unowned managed allocation reachable from `root` in frame `idx`.
 ///
 /// Nested literals (`bag { items: [] }`) and natives that build graphs (json,
@@ -133,12 +142,13 @@ fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize) {
     }
     while let Some(h) = queue.pop_front() {
         for child in child_candidates(h) {
-            if st.owner.contains_key(&child) || st.dead.contains(&child) {
+            if st.owner.contains_key(&child) || pending_free(st, child) {
                 continue;
             }
             if !is_managed_handle(child) || !mark_epoch(child, epoch) {
                 continue;
             }
+            st.dead.remove(&child);
             st.stack[idx].owned.insert(child);
             st.owner.insert(child, idx);
             queue.push_back(child);
@@ -421,11 +431,18 @@ fn strip_graph(st: &mut ScopeState, handle: i64) {
 
 /// Store barrier for `container[...] = value` / `push` / field set.
 ///
-/// If `value` is owned by a **newer** frame than `container`, the container would
-/// outlive it: rehome the value's graph (the part owned by the value's frame) to
-/// the container's frame. A value allocated in a callee and pushed into a
-/// receiver graph the caller owns (a hash-table entry in a bucket) therefore
-/// survives the callee's frame exit. Costs two owner lookups when nothing moves.
+/// The container must not outlive anything it references. Everything reachable
+/// from `value` that is **shorter-lived than the container** moves to the
+/// container's frame: allocations owned by a newer frame are rehomed, and
+/// allocations nobody owns (inline literals such as the `entry { key: key, .. }`
+/// struct `hash_table.put` pushes, or values a native built) are adopted. The walk
+/// stops at allocations the container's frame or an older one already owns.
+///
+/// A value a callee allocates and pushes into a receiver graph the caller owns
+/// (a hash-table entry in a bucket) therefore survives the callee's frame exit,
+/// and so does a key a loop iteration created and stored inside such an entry.
+/// An unowned container is skipped: registering it later adopts what it holds
+/// ([`adopt_unowned_descendants`]). Costs one owner lookup per stored integer.
 pub(crate) fn store_barrier(container: i64, value: i64) {
     if container == 0 || value == 0 {
         return;
@@ -435,25 +452,76 @@ pub(crate) fn store_barrier(container: i64, value: i64) {
         let Ok(mut st) = c.try_borrow_mut() else {
             return;
         };
-        // Value first: most stored values are plain integers, which miss here.
-        let Some(&v_idx) = st.owner.get(&value) else {
-            return;
-        };
-        let Some(&c_idx) = st.owner.get(&container) else {
-            return;
-        };
-        if v_idx >= st.stack.len() {
-            // Foreign (or stale) value: not ours to move.
-            return;
-        }
-        if c_idx == FOREIGN_OWNER {
-            // The container outlives every frame of this thread: pin the value's
-            // graph (leaked, like an unowned value) instead of freeing it at exit.
-            promote_owned_graph(&mut st, value, v_idx, FOREIGN_OWNER);
-        } else if v_idx > c_idx {
-            promote_owned_graph(&mut st, value, v_idx, c_idx);
+        match st.owner.get(&value).copied() {
+            Some(FOREIGN_OWNER) => {} // another thread's value: not ours to move
+            Some(v_idx) => {
+                // Owned value: it only needs to move if a newer frame owns it.
+                let Some(&c_idx) = st.owner.get(&container) else {
+                    return;
+                };
+                if v_idx >= st.stack.len() {
+                    return; // stale
+                }
+                if c_idx == FOREIGN_OWNER {
+                    // The container outlives every frame of this thread: pin the
+                    // value's graph (leaked, like an unowned value) instead of
+                    // freeing it at exit.
+                    promote_owned_graph(&mut st, value, v_idx, FOREIGN_OWNER);
+                } else if v_idx > c_idx {
+                    claim_for_container(&mut st, value, c_idx);
+                }
+            }
+            None => {
+                // Unowned: a plain integer, or an inline literal / native result.
+                if (value as u64) < 4096 || pending_free(&st, value) {
+                    return;
+                }
+                let Some(&c_idx) = st.owner.get(&container) else {
+                    return;
+                };
+                if c_idx == FOREIGN_OWNER || c_idx >= st.stack.len() || !is_managed_handle(value) {
+                    return;
+                }
+                claim_for_container(&mut st, value, c_idx);
+            }
         }
     });
+}
+
+/// Move `root` and everything reachable from it that is unowned or owned by a
+/// frame newer than `c_idx` into frame `c_idx`. Stops at allocations owned by
+/// `c_idx` or an older frame, and at foreign ones.
+fn claim_for_container(st: &mut ScopeState, root: i64, c_idx: usize) {
+    let epoch = st.promote_epoch.wrapping_add(1).max(1);
+    st.promote_epoch = epoch;
+    let mut queue = VecDeque::new();
+    if mark_epoch(root, epoch) {
+        queue.push_back(root);
+    }
+    while let Some(h) = queue.pop_front() {
+        match st.owner.get(&h).copied() {
+            Some(FOREIGN_OWNER) => continue,
+            Some(idx) if idx <= c_idx => continue, // as long-lived as the container
+            Some(_) => rehome(st, h, c_idx),
+            None => {
+                st.dead.remove(&h); // stale tombstone from an earlier life of the address
+                st.stack[c_idx].owned.insert(h);
+                st.owner.insert(h, c_idx);
+            }
+        }
+        for child in child_candidates(h) {
+            if pending_free(st, child) || !mark_epoch_if_handle(st, child, epoch) {
+                continue;
+            }
+            queue.push_back(child);
+        }
+    }
+}
+
+/// `child` is a live handle not yet visited in this walk: mark it and say so.
+fn mark_epoch_if_handle(st: &ScopeState, child: i64, epoch: u32) -> bool {
+    // Owned children are live by construction; only unowned ones need the live set.
+    (st.owner.contains_key(&child) || is_managed_handle(child)) && mark_epoch(child, epoch)
 }
 
 /// Pin `args` and everything reachable from them that this thread does not own as
@@ -1114,6 +1182,145 @@ mod tests {
         );
         unpin_foreign(&pinned);
         physical_free(g);
+        test_reset();
+    }
+
+    /// `~ chain[] = entry { key: key, ... }`: the stored struct is an inline literal
+    /// nobody owns, and its `key` was created by a shorter-lived frame (a loop
+    /// iteration). An unowned value must not hide what it references: storing it
+    /// into an owned container claims the whole stored graph for the container.
+    #[test]
+    fn storing_an_unowned_value_claims_it_and_its_newer_children() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0); // container's frame
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+
+        echo_runtime_scope_enter(1); // loop iteration frame
+        let key = echo_runtime_list_new(); // stands in for `str.from_int(i)`
+        echo_runtime_scope_register(key);
+        let entry = echo_runtime_list_new(); // inline literal: never registered
+        unsafe {
+            echo_runtime_list_push(entry, key);
+            echo_runtime_list_push(container, entry);
+        }
+        echo_runtime_scope_exit(1);
+
+        assert!(
+            crate::is_live_heap(key),
+            "a child of a stored value must outlive the frame that created it"
+        );
+        assert!(crate::is_live_heap(entry));
+        assert!(test_is_owned(entry) && test_is_owned(key));
+
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(container)
+                && !crate::is_live_heap(entry)
+                && !crate::is_live_heap(key),
+            "everything stored is freed with the container's frame"
+        );
+        test_reset();
+    }
+
+    /// Frames between the container's and the value's own frame are shorter-lived
+    /// than the container too: everything newer than the container moves.
+    #[test]
+    fn storing_claims_children_owned_by_intermediate_frames() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        echo_runtime_scope_enter(1);
+        let mid = echo_runtime_list_new();
+        echo_runtime_scope_register(mid); // owned by frame 1
+        echo_runtime_scope_enter(2);
+        let value = echo_runtime_list_new();
+        echo_runtime_scope_register(value); // owned by frame 2
+        unsafe {
+            echo_runtime_list_push(value, mid);
+            echo_runtime_list_push(container, value);
+        }
+        echo_runtime_scope_exit(2);
+        echo_runtime_scope_exit(1);
+        assert!(crate::is_live_heap(value) && crate::is_live_heap(mid));
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(value) && !crate::is_live_heap(mid));
+        test_reset();
+    }
+
+    /// Tombstones outlive the physical free, so a fresh allocation on a recycled
+    /// address inherits a stale one. That must not stop the store barrier or
+    /// adoption from claiming it (only an object really pending a deferred free
+    /// is skipped).
+    #[test]
+    fn stale_tombstone_does_not_stop_claiming_a_recycled_address() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let value = echo_runtime_list_new(); // inline literal, unowned
+        STATE.with(|c| {
+            c.borrow_mut().dead.insert(value); // stale tombstone from an earlier life
+        });
+        unsafe {
+            echo_runtime_list_push(container, value);
+        }
+        assert!(
+            test_is_owned(value),
+            "a recycled address must still be claimed"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(value),
+            "and freed with the container's frame"
+        );
+        test_reset();
+    }
+
+    #[test]
+    fn stale_tombstone_does_not_stop_adoption_on_register() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let child = echo_runtime_list_new();
+        let outer = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(outer, child);
+        }
+        STATE.with(|c| {
+            c.borrow_mut().dead.insert(child);
+        });
+        echo_runtime_scope_register(outer);
+        assert!(test_is_owned(child), "recycled child must be adopted");
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(child));
+        test_reset();
+    }
+
+    /// An object really waiting for a deferred free is still skipped.
+    #[test]
+    fn object_pending_deferred_free_is_not_claimed() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let doomed = echo_runtime_list_new();
+        echo_runtime_scope_register(doomed);
+        echo_runtime_scope_enqueue_release(doomed); // logically dead, free deferred
+        unsafe {
+            echo_runtime_list_push(container, doomed);
+        }
+        assert!(
+            !test_is_owned(doomed),
+            "pending-free object must not be re-owned"
+        );
+        echo_runtime_scope_drain_deferred();
+        echo_runtime_scope_exit(0);
         test_reset();
     }
 
