@@ -919,7 +919,7 @@ fn cmd_run_inner(
                 echo_runtime::echo_runtime_test_enable();
             }
         }
-        return match echo_codegen::run_jit_ir(&compiled.ir) {
+        return match echo_codegen::run_jit_ir_with(&compiled.ir, opt) {
             Ok(status) => {
                 // Match AOT: process status is low 8 bits of echo_entry.
                 ExitCode::from(status as u8)
@@ -1125,7 +1125,7 @@ fn materialize_aot_binary(
         }
     }
 
-    let artifact = echo_codegen::link_aot_with(ir, link_dir, link_name, mode)
+    let artifact = echo_codegen::link_aot_with(ir, link_dir, link_name, mode, opt)
         .map_err(|e| format!("link failed: {e}"))?;
 
     if let Some(ref s) = store {

@@ -41,8 +41,8 @@ xo CLI (-O / --opt-level)
   → emit_llvm_with(..., opt)  // verify → run_passes when opt ≠ O0 → verify
   → IR text
        ├─ xo ir     (print)
-       ├─ xo run    AOT: link_aot (clang -O0) or binary cache
-       ├─ xo run --jit  MCJIT on same IR (engine OptimizationLevel::None)
+       ├─ xo run    AOT: link_aot_with (clang backend at the same -O, no second mid-end) or binary cache
+       ├─ xo run --jit  MCJIT on same IR (engine at OptLevel::codegen_level)
        └─ xo build  AOT to -o path
 ```
 
@@ -68,11 +68,13 @@ LLVM IR emission, optimization modes (`-O`), JIT vs AOT, and host tools (`opt`,
   [`ci.md`](ci.md)).
 - AOT path: emit LLVM IR text (`.ll`) → host **clang** links with
   `libecho_runtime.a` (+ pthread, dl, m). Mid-end opts run **in-process** via
-  inkwell; clang is invoked at `-O0` so it does not re-run the mid-end.
+  inkwell; clang lowers it at the matching backend level with `-Xclang -disable-llvm-passes`
+  (`OptLevel::clang_backend_args`), so it neither re-runs the mid-end nor drops to
+  `-O0` instruction selection / register allocation for `-O1`…`-O3`/`-Oz`.
 - Default `xo run` is AOT (temp dir → link → exec → cleanup).
 - `xo run --jit` is **in-process MCJIT**: same optimized IR text, maps
   `echo_runtime_*` to the linked `echo_runtime` crate (ADR 0004), runs
-  `echo_entry`, no clang step. MCJIT uses `OptimizationLevel::None` after IR opt.
+  `echo_entry`, no clang step. MCJIT generates machine code at `OptLevel::codegen_level` (IR is not re-optimized).
 - `xo ir` prints the LLVM IR for an entry after check → HIR → MIR → codegen (± opt).
 - `xo build -o <path>` produces a native binary the same way.
 - `xo build --static` links `-static` and refuses a `PT_INTERP` ELF (ADR 0018).
@@ -167,7 +169,8 @@ See [`incremental.md`](incremental.md).
   is omitted: inkwell 0.9 on LLVM 22 treats the declare record as an instruction
   and aborts emit.
 
-AOT: `link_aot` is **one** clang invocation at **`-O0 -g`** so clang keeps
+AOT: `link_aot_with` is **one** clang invocation with `-g` and the level's
+backend args (`-O0`, or `-O<n> -Xclang -disable-llvm-passes`), so clang keeps
 DWARF and does not re-run the mid-end. JIT uses the same IR (host debugger
 support for MCJIT varies).
 

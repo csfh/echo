@@ -74,7 +74,6 @@ use echo_std::runtime_native_symbol;
 use inkwell::AddressSpace;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
-use inkwell::OptimizationLevel;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
@@ -660,8 +659,8 @@ pub fn run_jit(prog: &MirProgram) -> Result<i64, String> {
     run_jit_with(prog, OptLevel::O0)
 }
 
-/// JIT at the given opt level (IR optimized in-process; MCJIT uses `None` so the
-/// mid-end is not re-run).
+/// JIT at the given opt level (IR optimized in-process; MCJIT generates machine
+/// code at the matching level without re-running the mid-end).
 pub fn run_jit_with(prog: &MirProgram, opt: OptLevel) -> Result<i64, String> {
     let emitted = emit_llvm_with(prog, opt);
     if emitted.diagnostics.error_count() > 0 {
@@ -673,7 +672,7 @@ pub fn run_jit_with(prog: &MirProgram, opt: OptLevel) -> Result<i64, String> {
             .collect();
         return Err(format!("codegen errors: {}", msgs.join("; ")));
     }
-    run_jit_ir(&emitted.ir)
+    run_jit_ir_with(&emitted.ir, opt)
 }
 
 /// Serializes in-process JIT runs so process-global task state
@@ -682,9 +681,17 @@ static JIT_TASK_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// JIT-execute LLVM IR text that declares `echo_runtime_*` and defines `echo_entry`.
 ///
-/// IR is assumed already at the desired opt level; the execution engine uses
-/// [`OptimizationLevel::None`] so MCJIT does not re-optimize.
+/// Machine code is generated at [`OptLevel::O0`]; use [`run_jit_ir_with`] for IR
+/// emitted at another level.
 pub fn run_jit_ir(ir: &str) -> Result<i64, String> {
+    run_jit_ir_with(ir, OptLevel::O0)
+}
+
+/// Like [`run_jit_ir`] for IR already optimized in-process at `opt`.
+///
+/// MCJIT does not re-run the mid-end (the IR is final); `opt` only sets the
+/// backend level ([`OptLevel::codegen_level`]).
+pub fn run_jit_ir_with(ir: &str, opt: OptLevel) -> Result<i64, String> {
     let _task_gate = JIT_TASK_GATE.lock().unwrap_or_else(|e| e.into_inner());
     Target::initialize_native(&InitializationConfig::default())
         .map_err(|e| format!("init native target: {e}"))?;
@@ -705,7 +712,7 @@ pub fn run_jit_ir(ir: &str) -> Result<i64, String> {
     }
 
     let ee = module
-        .create_jit_execution_engine(OptimizationLevel::None)
+        .create_jit_execution_engine(opt.codegen_level())
         .map_err(|e| format!("create JIT: {e}"))?;
 
     // Map declared externs to the linked `echo_runtime` crate (same ABI as AOT).
@@ -5865,20 +5872,24 @@ impl LinkMode {
     }
 }
 
-/// Link already-optimized (or O0) LLVM IR text into a native binary.
+/// Link O0 LLVM IR text into a native binary (dynamic, backend at `-O0`).
 ///
-/// Mid-end opts run in [`emit_llvm_with`]; clang only lowers IR to object and
-/// links `libecho_runtime` (`-O0` so the mid-end is not re-run).
+/// For IR emitted at another level use [`link_aot_with`].
 pub fn link_aot(ir: &str, work_dir: &Path, binary_name: &str) -> Result<AotArtifact, LinkError> {
-    link_aot_with(ir, work_dir, binary_name, LinkMode::Dynamic)
+    link_aot_with(ir, work_dir, binary_name, LinkMode::Dynamic, OptLevel::O0)
 }
 
-/// Like [`link_aot`] with an explicit [`LinkMode`].
+/// Link LLVM IR text emitted at `opt` into a native binary.
+///
+/// The mid-end already ran in [`emit_llvm_with`]; clang lowers the IR to an
+/// object at the matching backend level without re-running it
+/// ([`OptLevel::clang_backend_args`]) and links `libecho_runtime`.
 pub fn link_aot_with(
     ir: &str,
     work_dir: &Path,
     binary_name: &str,
     mode: LinkMode,
+    opt: OptLevel,
 ) -> Result<AotArtifact, LinkError> {
     fs::create_dir_all(work_dir).map_err(|e| LinkError {
         message: format!("create work dir {}: {e}", work_dir.display()),
@@ -5894,25 +5905,7 @@ pub fn link_aot_with(
         runtime_lib::find_runtime_staticlib_for(mode).map_err(|message| LinkError { message })?;
     let clang = find_clang_for(mode).map_err(|message| LinkError { message })?;
 
-    let mut cmd = Command::new(&clang);
-    cmd.arg(&ir_path)
-        .arg("-O0")
-        .arg("-g")
-        .arg("-o")
-        .arg(&binary)
-        .arg(&runtime);
-    if mode == LinkMode::Static {
-        cmd.arg("-static");
-        cmd.arg("-lm");
-        if clang_is_musl(&clang) {
-            if let Some(target) = musl_clang_target() {
-                cmd.arg(format!("--target={target}"));
-            }
-        }
-    } else {
-        cmd.arg("-lpthread").arg("-ldl").arg("-lm");
-    }
-    cmd.arg("-Wno-override-module");
+    let mut cmd = clang_link_command(&clang, &ir_path, &binary, &runtime, mode, opt);
     let output = cmd.output().map_err(|e| LinkError {
         message: format!("spawn clang ({}): {e}", clang.display()),
     })?;
@@ -5939,6 +5932,38 @@ pub fn link_aot_with(
     }
 
     Ok(AotArtifact { binary, ir_path })
+}
+
+/// The clang invocation that lowers `ir_path` at `opt`'s backend level and links
+/// `runtime` into `binary`. Split out so tests can pin the arguments.
+fn clang_link_command(
+    clang: &Path,
+    ir_path: &Path,
+    binary: &Path,
+    runtime: &Path,
+    mode: LinkMode,
+    opt: OptLevel,
+) -> Command {
+    let mut cmd = Command::new(clang);
+    cmd.arg(ir_path)
+        .args(opt.clang_backend_args())
+        .arg("-g")
+        .arg("-o")
+        .arg(binary)
+        .arg(runtime);
+    if mode == LinkMode::Static {
+        cmd.arg("-static");
+        cmd.arg("-lm");
+        if clang_is_musl(clang) {
+            if let Some(target) = musl_clang_target() {
+                cmd.arg(format!("--target={target}"));
+            }
+        }
+    } else {
+        cmd.arg("-lpthread").arg("-ldl").arg("-lm");
+    }
+    cmd.arg("-Wno-override-module");
+    cmd
 }
 
 fn clang_is_musl(clang: &Path) -> bool {
@@ -6754,6 +6779,52 @@ pub fn aot_binary_cache_key_with(
 }
 
 #[cfg(test)]
+mod link_command_tests {
+    use super::*;
+
+    fn args(mode: LinkMode, opt: OptLevel) -> Vec<String> {
+        clang_link_command(
+            Path::new("clang"),
+            Path::new("p.ll"),
+            Path::new("out"),
+            Path::new("librt.a"),
+            mode,
+            opt,
+        )
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+    }
+
+    #[test]
+    fn o0_link_uses_plain_o0() {
+        let a = args(LinkMode::Dynamic, OptLevel::O0);
+        assert_eq!(&a[..4], ["p.ll", "-O0", "-g", "-o"]);
+        assert!(!a.iter().any(|x| x == "-disable-llvm-passes"));
+    }
+
+    #[test]
+    fn optimized_link_matches_backend_level_without_second_mid_end() {
+        for (opt, flag) in [
+            (OptLevel::O1, "-O1"),
+            (OptLevel::O2, "-O2"),
+            (OptLevel::O3, "-O3"),
+            (OptLevel::Oz, "-Oz"),
+        ] {
+            for mode in [LinkMode::Dynamic, LinkMode::Static] {
+                let a = args(mode, opt);
+                assert_eq!(
+                    &a[..5],
+                    ["p.ll", flag, "-Xclang", "-disable-llvm-passes", "-g"],
+                    "{opt} {mode:?}"
+                );
+                assert!(!a.iter().any(|x| x == "-O0"), "{opt} {mode:?}: {a:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod llvm_opt_tests {
     //! LLVM opt tests use the production MIR handoff only:
     //! CFG → SSA → repr → simplify → escape → simplify → emit (± LLVM opt).
@@ -6930,7 +7001,7 @@ mod llvm_opt_tests {
         // O0 post-emit equals pre-opt; O2 may rewrite (e.g. inline) but must verify.
         assert_eq!(o0.ir, o0.ir_pre_opt);
         let s0 = run_jit_ir(&o0.ir).expect("jit o0");
-        let s2 = run_jit_ir(&o2.ir).expect("jit o2");
+        let s2 = run_jit_ir_with(&o2.ir, OptLevel::O2).expect("jit o2");
         assert_eq!(s0, s2);
         assert_eq!(s0, 42);
     }
@@ -6957,7 +7028,8 @@ mod llvm_opt_tests {
             if opt == OptLevel::O0 {
                 assert_eq!(e.ir, e.ir_pre_opt, "O0 must not run mid-end");
             }
-            let status = run_jit_ir(&e.ir).unwrap_or_else(|err| panic!("jit {opt}: {err}"));
+            let status =
+                run_jit_ir_with(&e.ir, opt).unwrap_or_else(|err| panic!("jit {opt}: {err}"));
             statuses.push((opt, status));
         }
         let expected = statuses[0].1;
