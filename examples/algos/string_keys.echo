@@ -1,0 +1,78 @@
+; String-keyed map and string equality: the path a key-value server uses.
+; Run: xo run examples/algos/string_keys.echo
+;
+; Keys are strings built with `str.from_int`, so every hash and every chain
+; comparison goes through the string path, not the small-integer fast path.
+
+/ std/io
+/ std/str
+/ std/test
+/ std/collections/map
+
+; NOTE: fill a map that is passed in. A user function that *returns* a map from
+; `map.make()` yields a value whose methods silently return 0 (existing gap).
+$ fill = (m, n) {
+    ~ i = 0
+    * i < n {
+        m.put(str.from_int(i), i)
+        ~ i = i + 1
+    }
+    ^ n
+}
+
+$ demo = map.make()
+$ filled = fill(demo, 50)
+| demo.get("49") {
+    $ v {
+        io.print(str.from_int(v))
+    }
+    : {
+        io.print("miss")
+    }
+}
+
+test.bench("seed_str_500", () {
+    $ s = map.make()
+    $ d = fill(s, 500)
+})
+
+; 100-entry string map, then 100 hits (setup included, as in map.echo::get_100x100).
+test.bench("get_str_100x100", () {
+    $ s = map.make()
+    $ d = fill(s, 100)
+    ~ j = 0
+    * j < 100 {
+        | s.get(str.from_int(j)) {
+            $ v {}
+            : {}
+        }
+        ~ j = j + 1
+    }
+})
+
+; String `==` alone, 100 comparisons: different content, and equal content.
+test.bench("str_eq_diff_x100", () {
+    $ a = "alpha-key-0001"
+    $ b = "alpha-key-0002"
+    ~ n = 0
+    ~ i = 0
+    * i < 100 {
+        ? a == b {
+            ~ n = n + 1
+        }
+        ~ i = i + 1
+    }
+})
+
+test.bench("str_eq_same_x100", () {
+    $ a = str.from_int(123456)
+    $ b = str.from_int(123456)
+    ~ n = 0
+    ~ i = 0
+    * i < 100 {
+        ? a == b {
+            ~ n = n + 1
+        }
+        ~ i = i + 1
+    }
+})

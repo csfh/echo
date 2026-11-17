@@ -100,6 +100,8 @@ pub const RT_REFLECT_KIND_NAME: &str = "echo_runtime_reflect_kind_name";
 
 /// `echo_runtime_reflect_key_bytes(v) -> bytes` — kind-tagged key material for hashing.
 pub const RT_REFLECT_KEY_BYTES: &str = "echo_runtime_reflect_key_bytes";
+/// `echo_runtime_hash_key(k0, k1, key) -> i64` — SipHash-2-4 of the key bytes (hash tables), no allocation.
+pub const RT_HASH_KEY: &str = "echo_runtime_hash_key";
 
 /// `echo_runtime_str_cat(a, b) -> string handle` — concatenate two strings (or string+bytes).
 pub const RT_STR_CAT: &str = "echo_runtime_str_cat";

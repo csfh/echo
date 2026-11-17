@@ -136,6 +136,7 @@ algo-bench O="2": xo-ensure
       examples/algos/list.echo \
       examples/algos/primes.echo \
       examples/algos/receiver_return.echo \
+      examples/algos/string_keys.echo \
       examples/algos/sort.echo \
       std/list.echo \
       std/bytes.echo \

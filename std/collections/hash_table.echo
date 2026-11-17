@@ -12,7 +12,7 @@
 ;
 ; Public API (export discipline — docs/stdlib.md):
 ;   \ hash_table, make
-; Private: entry, empty_buckets, INITIAL_*, SipHash constants, suite.
+; Private: entry, empty_buckets, INITIAL_*, suite.
 ;
 ; Suite: xo test std/collections/hash_table.echo (XO_TEST).
 
@@ -76,15 +76,21 @@ $ empty_buckets = (n) {
         ^ .
     }
 
+    ; SipHash-2-4 of the kind-tagged key bytes (see `reflect.key_bytes`), computed by
+    ; the runtime without building them. Bit-identical to the pure-Echo
+    ; `hash.sip(.k0, .k1, reflect.key_bytes(key))`, which the suite uses as oracle.
     $ hash_key = (key) {
-        $ raw = reflect.key_bytes(key)
-        ^ hash.sip(.k0, .k1, raw)
+        ^ <ui64> runtime.hash_key(.k0, .k1, key)
+    }
+
+    ; Bucket for an already computed hash (capacity is a power of two).
+    $ index_of = (h) {
+        $ mask = <ui64> (.capacity - 1)
+        ^ <i64> (h & mask)
     }
 
     $ bucket_index = (key) {
-        $ h = .hash_key(key)
-        $ mask = <ui64> (.capacity - 1)
-        ^ <i64> (h & mask)
+        ^ .index_of(.hash_key(key))
     }
 
     ; Rebuild into `new_n` buckets (power of two). Does not change count.
@@ -117,7 +123,9 @@ $ empty_buckets = (n) {
     }
 
     $ put = (key, value) {
-        $ i = .bucket_index(key)
+        ; Hash once: the bucket is re-derived from the same hash if the table grows.
+        $ h = .hash_key(key)
+        $ i = .index_of(h)
         $ chain = .buckets[i]
         * e : chain {
             ? e.key == key {
@@ -126,7 +134,7 @@ $ empty_buckets = (n) {
             }
         }
         .maybe_grow()
-        $ j = .bucket_index(key)
+        $ j = .index_of(h)
         $ chain2 = .buckets[j]
         ~ chain2[] = entry { key: key, value: value }
         ~ .count = .count + 1
@@ -343,6 +351,39 @@ test.it("len_has_remove", () {
     test.true(t.is_empty())
 })
 
+; Oracle: the table's hash is SipHash-2-4 over the kind-tagged key bytes, which is
+; exactly what the pure-Echo `hash.sip` computes. Pins bucket placement for every
+; key kind and for non-default seeds, whatever implements `hash_key`.
+$ check_hash = (t, k) {
+    test.eq(t.hash_key(k), hash.sip(t.k0, t.k1, reflect.key_bytes(k)))
+}
+
+test.it("hash_key_matches_pure_echo_sip", () {
+    $ t = make()
+    $ s = make().seed(<ui64> 0x1122334455667788, <ui64> 0x99aabbccddeeff00)
+    $ ints = [0, 1, 7, 255, 0 - 5, 123456789012]
+    $ strs = ["", "a", "hello", "a key longer than one siphash block"]
+    $ blobs = [
+        bytes.from_str(""),
+        bytes.from_str("abc"),
+        bytes.from_str("exactly8"),
+        bytes.from_str("a longer bytes key spanning blocks")
+    ]
+    * k : ints {
+        check_hash(t, k)
+        check_hash(s, k)
+    }
+    * k : strs {
+        check_hash(t, k)
+        check_hash(s, k)
+    }
+    * k : blobs {
+        check_hash(t, k)
+        check_hash(s, k)
+    }
+    test.true(t.hash_key(1) != s.hash_key(1))
+})
+
 ; Integers that happen to look like heap pointers (8-aligned, >= 4096, e.g. 1 << 40)
 ; are plain keys: they must never be dereferenced.
 test.it("large_aligned_int_keys", () {
@@ -516,6 +557,38 @@ test.it("keys_values_entries", () {
     }
 })
 
+
+; Hash cost, isolated (100 calls each): the hash alone, hash + mask, and a `get`
+; that misses on an empty table (one hash + fixed overhead, no chain walk).
+test.bench("hash_key_x100", () {
+    $ t = make()
+    ~ i = 0
+    * i < 100 {
+        $ h = t.hash_key(i)
+        ~ i = i + 1
+    }
+})
+
+test.bench("bucket_index_x100", () {
+    $ t = make()
+    ~ i = 0
+    * i < 100 {
+        $ b = t.bucket_index(i)
+        ~ i = i + 1
+    }
+})
+
+test.bench("get_miss_x100", () {
+    $ t = make()
+    ~ i = 0
+    * i < 100 {
+        | t.get(i) {
+            $ v {}
+            : {}
+        }
+        ~ i = i + 1
+    }
+})
 
 ; Benchmarks: table directly (no map wrapper) to split wrapper vs table cost.
 test.bench("table_put_100", () {

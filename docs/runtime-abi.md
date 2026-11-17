@@ -136,6 +136,7 @@ List lits, for-in, index, result/option packing emit `echo_runtime_*` from
 | `echo_runtime_reflect_kind` | `int64_t (int64_t)` | Value kind code (`0`=int; heap tags match header) |
 | `echo_runtime_reflect_kind_name` | `int64_t (int64_t)` | Kind name string handle (`"int"`, `"string"`, …) |
 | `echo_runtime_reflect_key_bytes` | `int64_t (int64_t)` | Kind-tagged bytes for hashing (see below) |
+| `echo_runtime_hash_key` | `int64_t (int64_t k0, int64_t k1, int64_t key)` | SipHash-2-4 (128-bit key `k0,k1`) of the same kind-tagged bytes `reflect_key_bytes` builds, without allocating them; 64-bit hash returned as `i64` bits. Equals pure-Echo `hash.sip(k0, k1, reflect.key_bytes(key))`. Integers are never dereferenced: only values in the live-handle set are treated as heap handles |
 
 ### Value reflection (`std/reflect`)
 

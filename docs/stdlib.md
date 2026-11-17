@@ -479,7 +479,7 @@ decision, recorded on the `\ ` line and in this inventory when durable.
 | `std/time` | **Done** — `now_ms` / `sleep_ms` via `runtime.now_ms` / `sleep_ms` |
 | `std/reflect` | **Done** — runtime kind API; e26 `run/reflect`; checker params often `value` ([`semantics.md`](semantics.md)) |
 | `std/crypto/hash` | **Done** — folder module; `sip(k0, k1, msg)` SipHash-2-4 → `ui64` |
-| `std/collections/hash_table` | **Done** — `hash_key` → `reflect.key_bytes`; CRUD + grow + snapshots; mixed keys |
+| `std/collections/hash_table` | **Done** — `hash_key` → native `runtime.hash_key` (SipHash-2-4 over the `reflect.key_bytes` bytes, no allocation; pure-Echo `hash.sip` is the test oracle); hash once per `put`; CRUD + grow + snapshots; mixed keys; integer keys that look like pointers are never dereferenced |
 | `std/collections/map` | **Done** — CRUD + snapshots + factories; mixed keys |
 | `std/collections/set` | **Done** — add/remove/has/len + `values` snapshot + factories; mixed members |
 | Std export discipline | **Locked** — this file § Export discipline; inventory table |
