@@ -32,25 +32,25 @@ use echo_codegen_abi::{
     RT_FS_OPEN_APPEND, RT_FS_OPEN_READ, RT_FS_OPEN_WRITE, RT_FS_READ, RT_FS_READ_DIR, RT_FS_REMOVE,
     RT_FS_REMOVE_DIR, RT_FS_RENAME, RT_FS_SYMLINK, RT_FS_TEMP_DIR, RT_FS_WRITE, RT_GIT_INDEX_PACK,
     RT_GIT_PACK_COUNT, RT_GIT_PACK_VALID, RT_GIT_RECEIVE_PACK_SPLIT, RT_GIT_UPLOAD_PACK_WANTS,
-    RT_GZIP_COMPRESS, RT_GZIP_DECOMPRESS, RT_HEX_DECODE, RT_HEX_ENCODE, RT_HMAC_SHA256,
-    RT_HTTP_HEADERS_COMPLETE, RT_HTTP_PARSE_REQUEST, RT_HTTP_REQUEST_COMPLETE, RT_JSON_PARSE,
-    RT_JSON_STRINGIFY, RT_LIST_GET, RT_LIST_LEN, RT_LIST_NEW, RT_LIST_NEW_EMPTY_LISTS,
-    RT_LIST_PUSH, RT_LIST_RESERVE, RT_LIST_SET, RT_LOCATOR_CLASS, RT_LOCATOR_FROM_STRING,
-    RT_LOCATOR_FROM_UTF8, RT_MATH_ABS_F, RT_MATH_ABS_I, RT_MATH_CEIL, RT_MATH_COS, RT_MATH_FLOOR,
-    RT_MATH_POW, RT_MATH_SIN, RT_MATH_SQRT, RT_MATH_TAN, RT_NE, RT_NE_ID, RT_NOW_MONO_MS,
-    RT_NOW_MS, RT_OS_CHDIR, RT_OS_CWD, RT_OS_HOSTNAME, RT_OS_PID, RT_OS_PLATFORM, RT_PARSE_F64,
-    RT_PARSE_I64, RT_PATH_CLEAN, RT_PATH_REL, RT_PRINT_I64, RT_PROCESS_ARGS, RT_PROCESS_ENV_GET,
-    RT_PROCESS_ENV_HAS, RT_PROCESS_ENV_SET, RT_PROCESS_ENV_UNSET, RT_PROCESS_EXIT,
-    RT_PROCESS_PIPE_CLOSE, RT_PROCESS_PIPE_READ, RT_PROCESS_PIPE_WRITE, RT_PROCESS_RUN,
-    RT_PROCESS_RUN_CAPTURE, RT_PROCESS_RUN_CWD, RT_PROCESS_SPAWN_PIPES, RT_PROCESS_WAIT,
-    RT_RANDOM_FLOAT, RT_RANDOM_SEED, RT_RANDOM_U64, RT_RANGE_NEW, RT_REFLECT_KEY_BYTES,
-    RT_REFLECT_KIND, RT_REFLECT_KIND_NAME, RT_SCOPE_DISOWN, RT_SCOPE_ENTER, RT_SCOPE_EXIT,
-    RT_SCOPE_PROMOTE, RT_SCOPE_REGISTER, RT_SCOPE_RELEASE, RT_SHA256, RT_SHA512, RT_SLEEP_MS,
-    RT_STDIN_READ, RT_STORE_CAS, RT_STORE_CAS_CREATE, RT_STORE_CLOSE, RT_STORE_GET,
-    RT_STORE_GET_IF_NONE_MATCH, RT_STORE_GET_RANGE, RT_STORE_HEAD, RT_STORE_KEYS,
-    RT_STORE_MEMORY_NEW, RT_STORE_PUT, RT_STORE_S3_NEW, RT_STR_BUILDER_FINISH, RT_STR_BUILDER_NEW,
-    RT_STR_BUILDER_PUSH_STR, RT_STR_BUILDER_PUSH_VALUE, RT_STR_CAT, RT_STR_CONTAINS,
-    RT_STR_ENDS_WITH, RT_STR_FROM_BYTES, RT_STR_FROM_DEBUG, RT_STR_FROM_DURATION,
+    RT_GZIP_COMPRESS, RT_GZIP_DECOMPRESS, RT_HASH_KEY, RT_HEX_DECODE, RT_HEX_ENCODE,
+    RT_HMAC_SHA256, RT_HTTP_HEADERS_COMPLETE, RT_HTTP_PARSE_REQUEST, RT_HTTP_REQUEST_COMPLETE,
+    RT_JSON_PARSE, RT_JSON_STRINGIFY, RT_LIST_GET, RT_LIST_LEN, RT_LIST_NEW,
+    RT_LIST_NEW_EMPTY_LISTS, RT_LIST_PUSH, RT_LIST_RESERVE, RT_LIST_SET, RT_LOCATOR_CLASS,
+    RT_LOCATOR_FROM_STRING, RT_LOCATOR_FROM_UTF8, RT_MATH_ABS_F, RT_MATH_ABS_I, RT_MATH_CEIL,
+    RT_MATH_COS, RT_MATH_FLOOR, RT_MATH_POW, RT_MATH_SIN, RT_MATH_SQRT, RT_MATH_TAN, RT_NE,
+    RT_NE_ID, RT_NOW_MONO_MS, RT_NOW_MS, RT_OS_CHDIR, RT_OS_CWD, RT_OS_HOSTNAME, RT_OS_PID,
+    RT_OS_PLATFORM, RT_PARSE_F64, RT_PARSE_I64, RT_PATH_CLEAN, RT_PATH_REL, RT_PRINT_I64,
+    RT_PROCESS_ARGS, RT_PROCESS_ENV_GET, RT_PROCESS_ENV_HAS, RT_PROCESS_ENV_SET,
+    RT_PROCESS_ENV_UNSET, RT_PROCESS_EXIT, RT_PROCESS_PIPE_CLOSE, RT_PROCESS_PIPE_READ,
+    RT_PROCESS_PIPE_WRITE, RT_PROCESS_RUN, RT_PROCESS_RUN_CAPTURE, RT_PROCESS_RUN_CWD,
+    RT_PROCESS_SPAWN_PIPES, RT_PROCESS_WAIT, RT_RANDOM_FLOAT, RT_RANDOM_SEED, RT_RANDOM_U64,
+    RT_RANGE_NEW, RT_REFLECT_KEY_BYTES, RT_REFLECT_KIND, RT_REFLECT_KIND_NAME, RT_SCOPE_DISOWN,
+    RT_SCOPE_ENTER, RT_SCOPE_EXIT, RT_SCOPE_PROMOTE, RT_SCOPE_REGISTER, RT_SCOPE_RELEASE,
+    RT_SHA256, RT_SHA512, RT_SLEEP_MS, RT_STDIN_READ, RT_STORE_CAS, RT_STORE_CAS_CREATE,
+    RT_STORE_CLOSE, RT_STORE_GET, RT_STORE_GET_IF_NONE_MATCH, RT_STORE_GET_RANGE, RT_STORE_HEAD,
+    RT_STORE_KEYS, RT_STORE_MEMORY_NEW, RT_STORE_PUT, RT_STORE_S3_NEW, RT_STR_BUILDER_FINISH,
+    RT_STR_BUILDER_NEW, RT_STR_BUILDER_PUSH_STR, RT_STR_BUILDER_PUSH_VALUE, RT_STR_CAT,
+    RT_STR_CONTAINS, RT_STR_ENDS_WITH, RT_STR_FROM_BYTES, RT_STR_FROM_DEBUG, RT_STR_FROM_DURATION,
     RT_STR_FROM_FLOAT, RT_STR_FROM_INT, RT_STR_FROM_LOCATOR, RT_STR_GET, RT_STR_LEN, RT_STR_REPEAT,
     RT_STR_REPLACE, RT_STR_SLICE, RT_STR_SPLIT, RT_STR_STARTS_WITH, RT_STR_TO_LOWER,
     RT_STR_TO_UPPER, RT_STR_TRIM, RT_STRING_FROM_UTF8, RT_STRUCT_GET, RT_STRUCT_NEW,
@@ -298,6 +298,7 @@ pub fn emit_llvm_with(prog: &MirProgram, opt: OptLevel) -> EmitResult {
     module.add_function(RT_TLS_ACCEPT, rt3, None);
     module.add_function(RT_TLS_CONNECT, rt4, None);
     module.add_function(RT_STR_REPLACE, rt3, None);
+    module.add_function(RT_HASH_KEY, rt3, None);
     module.add_function(RT_AES_GCM_ENCRYPT, rt3, None);
     module.add_function(RT_AES_GCM_DECRYPT, rt3, None);
     module.add_function(RT_PROCESS_RUN_CWD, rt3, None);
@@ -1272,6 +1273,12 @@ pub fn run_jit_ir_with(ir: &str, opt: OptLevel) -> Result<i64, String> {
     map_runtime_symbol(
         &module,
         &ee,
+        RT_HASH_KEY,
+        echo_runtime_hash_key as extern "C" fn(i64, i64, i64) -> i64 as usize,
+    )?;
+    map_runtime_symbol(
+        &module,
+        &ee,
         RT_HEX_ENCODE,
         echo_runtime_hex_encode as extern "C" fn(i64) -> i64 as usize,
     )?;
@@ -2032,8 +2039,8 @@ use echo_runtime::{
     echo_runtime_fs_temp_dir, echo_runtime_fs_write, echo_runtime_git_index_pack,
     echo_runtime_git_pack_count, echo_runtime_git_pack_valid, echo_runtime_git_receive_pack_split,
     echo_runtime_git_upload_pack_wants, echo_runtime_gzip_compress, echo_runtime_gzip_decompress,
-    echo_runtime_hex_decode, echo_runtime_hex_encode, echo_runtime_hmac_sha256,
-    echo_runtime_http_headers_complete, echo_runtime_http_parse_request,
+    echo_runtime_hash_key, echo_runtime_hex_decode, echo_runtime_hex_encode,
+    echo_runtime_hmac_sha256, echo_runtime_http_headers_complete, echo_runtime_http_parse_request,
     echo_runtime_http_request_complete, echo_runtime_json_parse, echo_runtime_json_stringify,
     echo_runtime_list_get, echo_runtime_list_len, echo_runtime_list_new,
     echo_runtime_list_new_empty_lists, echo_runtime_list_push, echo_runtime_list_reserve,
@@ -4235,6 +4242,7 @@ fn emit_call<'ctx>(
                 || native == RT_STR_SLICE
                 || native == RT_BYTES_SLICE
                 || native == RT_STR_REPLACE
+                || native == RT_HASH_KEY
                 || native == RT_TLS_ACCEPT
                 || native == RT_AES_GCM_ENCRYPT
                 || native == RT_AES_GCM_DECRYPT

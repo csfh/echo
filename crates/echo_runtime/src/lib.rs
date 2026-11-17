@@ -72,6 +72,7 @@ mod process;
 #[cfg(feature = "host-io")]
 mod sched;
 mod scope;
+mod siphash;
 #[cfg(feature = "host-io")]
 mod std_ext;
 #[cfg(feature = "host-io")]
@@ -872,6 +873,15 @@ pub extern "C" fn echo_runtime_reflect_key_bytes(v: i64) -> i64 {
     out.push(kind as u8);
     out.extend_from_slice(&v.to_le_bytes());
     bytes_to_handle(out)
+}
+
+/// SipHash-2-4 of `key`'s kind-tagged key bytes (the bytes `reflect_key_bytes`
+/// builds) under the 128-bit key `(k0, k1)`; the 64-bit hash is returned as `i64`
+/// bits. Same value as the pure-Echo `hash.sip(k0, k1, reflect.key_bytes(key))`,
+/// with no allocation: the hot path of `std/collections/hash_table`.
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_runtime_hash_key(k0: i64, k1: i64, key: i64) -> i64 {
+    siphash::hash_key_material(k0 as u64, k1 as u64, key) as i64
 }
 
 /// Byte at `index` (0-based) as `i64` in `0..255`.

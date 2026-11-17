@@ -31,6 +31,7 @@ functions the demos call (`test.bench` via `/ std/test`).
 | [`hanoi.echo`](hanoi.echo) | Tower of Hanoi (recursive move count) |
 | [`digits.echo`](digits.echo) | Digit sum, reverse digits, numeric palindrome |
 | [`receiver_return.echo`](receiver_return.echo) | Benchmark: a method returning `^ .` must cost the same for any receiver graph size |
+| [`string_keys.echo`](string_keys.echo) | Benchmark: string-keyed map fill/lookup and string `==` (the key-value server path) |
 
 ## Notes
 
