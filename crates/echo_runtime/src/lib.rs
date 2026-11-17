@@ -208,7 +208,7 @@ pub use std_more::{
 pub use tls::{
     echo_runtime_tls_accept, echo_runtime_tls_close, echo_runtime_tls_close_listener,
     echo_runtime_tls_connect, echo_runtime_tls_listen, echo_runtime_tls_read,
-    echo_runtime_tls_write,
+    echo_runtime_tls_read_all, echo_runtime_tls_write,
 };
 
 pub use git::{
@@ -233,8 +233,9 @@ pub use scope::{
 #[cfg(feature = "host-io")]
 pub use net::{
     echo_runtime_tcp_accept, echo_runtime_tcp_close, echo_runtime_tcp_connect,
-    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_write, echo_runtime_udp_bind,
-    echo_runtime_udp_close, echo_runtime_udp_recv_from, echo_runtime_udp_send_to,
+    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_read_all, echo_runtime_tcp_write,
+    echo_runtime_udp_bind, echo_runtime_udp_close, echo_runtime_udp_recv_from,
+    echo_runtime_udp_send_to,
 };
 
 // Tasks / event loop (ADR 0013) — JIT mapping.

@@ -3,8 +3,6 @@
 ; are only joined once the loop is done). Every client must still get its reply.
 / std/io
 / std/str
-/ std/bytes
-/ std/time
 / std/net/tcp
 
 $ handle = (c) {
@@ -36,17 +34,7 @@ $ ask = (addr) {
         ^ 0
     }
     tcp.write(client, "ping")
-    ~ raw = tcp.read(client, 64)
-    ~ tries = 0
-    * bytes.len(raw) == 0 {
-        ? tries >= 400 {
-            tcp.close(client)
-            ^ 0
-        }
-        time.sleep_ms(5)
-        ~ raw = tcp.read(client, 64)
-        ~ tries = tries + 1
-    }
+    $ raw = tcp.read_all(client, 64)
     $ text = str.from_bytes(raw)
     tcp.close(client)
     ? text == "pong" {

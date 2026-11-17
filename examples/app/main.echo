@@ -77,7 +77,7 @@ $ lis = tcp.listen(addr)
 $ client = tcp.connect(addr)
 ? client.handle != 0 {
     tcp.write(client, "GET /health HTTP/1.1\r\nHost: echo\r\n\r\n")
-    $ raw = tcp.read(client, 4096)
+    $ raw = tcp.read_all(client, 65536)
     $ text = str.from_bytes(raw)
     io.log("live /health response:")
     io.print(text)

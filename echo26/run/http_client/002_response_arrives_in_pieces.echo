@@ -1,0 +1,42 @@
+; A response is not one read: the server sends status line, headers and body as separate
+; writes with pauses. http_client must return all of it (it reads until the server closes).
+/ std/io
+/ std/str
+/ std/time
+/ std/net/tcp
+/ std/net/http_client
+
+$ addr = "127.0.0.1:18114"
+$ lis = tcp.listen(addr)
+? lis.handle == 0 {
+    io.print("skip")
+    ^
+}
+
++ srv = () [lis] {
+    $ c = tcp.accept(lis)
+    ? c.handle != 0 {
+        tcp.read(c, 4096)
+        tcp.write(c, "HTTP/1.1 200 OK\r\n")
+        time.sleep_ms(60)
+        tcp.write(c, "Content-Length: 11\r\nConnection: close\r\n\r\n")
+        time.sleep_ms(60)
+        tcp.write(c, "hello ")
+        time.sleep_ms(60)
+        tcp.write(c, "world")
+        tcp.close(c)
+    }
+    ^
+}
+
+| http_client.get("127.0.0.1", 18114, "/x") {
+    $ raw {
+        io.print(str.from_bytes(raw))
+    }
+    ! e {
+        io.print(e)
+    }
+}
+
+- srv
+tcp.close(lis)

@@ -34,13 +34,19 @@ $ build_request = (method, host, path, headers, body) {
     ^ req
 }
 
+; Largest response `request` / `request_tls` will buffer. The server closes the connection
+; (`Connection: close`), so the response ends at EOF; one `read` may be only a prefix.
+$ max_response = () {
+    ^ 67108864
+}
+
 $ request = (method, host, port, path, headers, body) {
     $ addr = str.cat(str.cat(host, ":"), str.from_int(port))
     $ c = tcp.connect(addr)
     ? c.open {
         $ req = build_request(method, host, path, headers, body)
         c.write(req)
-        $ resp = c.read(65536)
+        $ resp = tcp.read_all(c, max_response())
         c.close()
         ^ resp
     }
@@ -66,7 +72,7 @@ $ request_tls = (method, host, port, path, headers, body, server_name, ca_pem) {
     }
     $ req = build_request(method, host, path, headers, body)
     runtime.tls_write(h, req)
-    $ resp = runtime.tls_read(h, 65536)
+    $ resp = runtime.tls_read_all(h, max_response())
     runtime.tls_close(h)
     ^ resp
 }

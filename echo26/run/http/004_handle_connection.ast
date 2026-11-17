@@ -94,10 +94,10 @@ file
     bind_dollar
       name raw
       call
-        field read
+        field read_all
           name tcp
         name client
-        number 4096
+        number 65536
     expr_stmt
       call
         field print

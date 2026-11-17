@@ -219,6 +219,8 @@ competing free policy. See [ADR 0016](adr/0016-scope-owned-memory.md).
 | UDP socket | `i64` handle | kind 12; same — wrap in a std struct for userland |
 | Task handle | `i64` handle | kind 13; `task_spawn_entry(code,shape)` / `task_join` / `task_join_wide` / `task_block[_wide]` via **mio** poller + worker pool |
 | TCP/UDP | nonblocking | WouldBlock → `park_fd` on mio registry; multi-worker so other tasks run |
+| TCP/TLS read | `tcp_read(s,n)` / `tls_read(s,n)` | whatever has arrived, at most `n` bytes (any prefix of what was sent); empty = EOF or failed read, never "nothing yet" |
+| TCP/TLS read to EOF | `tcp_read_all(s,max)` / `tls_read_all(s,max)` | everything until the peer closes, at most `max` bytes (exact); empty bytes on an invalid handle or failure |
 | string (`'…'` / `"…"`) | `i64` handle | runtime heap UTF-8 (magic header); rich expands escapes at lower |
 | bytes (`b'…'` / `b"…"`) | `i64` handle | runtime heap byte blob (magic header); distinct from string |
 | named / anon struct (`name { k: v }` / `{ k: v }`) | `i64` handle | runtime heap struct (magic header + optional type tag + name→value fields) |

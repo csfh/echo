@@ -1,0 +1,223 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg time
+  import
+    seg std
+    seg net
+    seg tcp
+  bind_dollar
+    name addr
+    string_rich
+  bind_dollar
+    name lis
+    call
+      field listen
+        name tcp
+      name addr
+  if
+    binary Eq
+      field handle
+        name lis
+      number 0
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+    return
+  task_spawn
+    bind srv
+    closure
+      capture lis
+      bind_dollar
+        name c
+        call
+          field accept
+            name tcp
+          name lis
+      if
+        binary NotEq
+          field handle
+            name c
+          number 0
+        expr_stmt
+          call
+            field write
+              name tcp
+            name c
+            string_rich
+        expr_stmt
+          call
+            field sleep_ms
+              name time
+            number 60
+        expr_stmt
+          call
+            field write
+              name tcp
+            name c
+            string_rich
+        expr_stmt
+          call
+            field sleep_ms
+              name time
+            number 60
+        expr_stmt
+          call
+            field write
+              name tcp
+            name c
+            string_rich
+        expr_stmt
+          call
+            field close
+              name tcp
+            name c
+      return
+  bind_dollar
+    name client
+    call
+      field connect
+        name tcp
+      name addr
+  if
+    binary NotEq
+      field handle
+        name client
+      number 0
+    bind_dollar
+      name first
+      call
+        field read
+          name tcp
+        name client
+        number 64
+    bind_dollar
+      name rest
+      call
+        field read_all
+          name tcp
+        name client
+        number 64
+    bind_dollar
+      name all
+      call
+        field cat
+          name str
+        call
+          field from_bytes
+            name str
+          name first
+        call
+          field from_bytes
+            name str
+          name rest
+    expr_stmt
+      call
+        field print
+          name io
+        name all
+    expr_stmt
+      call
+        field close
+          name tcp
+        name client
+  bind_dollar
+    name addr2
+    string_rich
+  bind_dollar
+    name lis2
+    call
+      field listen
+        name tcp
+      name addr2
+  task_spawn
+    bind srv2
+    closure
+      capture lis2
+      bind_dollar
+        name c
+        call
+          field accept
+            name tcp
+          name lis2
+      if
+        binary NotEq
+          field handle
+            name c
+          number 0
+        expr_stmt
+          call
+            field write
+              name tcp
+            name c
+            string_rich
+        expr_stmt
+          call
+            field close
+              name tcp
+            name c
+      return
+  bind_dollar
+    name client2
+    call
+      field connect
+        name tcp
+      name addr2
+  if
+    binary NotEq
+      field handle
+        name client2
+      number 0
+    bind_dollar
+      name got
+      call
+        field read_all
+          name tcp
+        name client2
+        number 4
+    bind_dollar
+      name text
+      call
+        field from_bytes
+          name str
+        name got
+    bind_dollar
+      name n
+      call
+        field len
+          name str
+        name text
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+    expr_stmt
+      call
+        field close
+          name tcp
+        name client2
+  task_join
+    handle
+      name srv
+  task_join
+    handle
+      name srv2
+  expr_stmt
+    call
+      field close
+        name tcp
+      name lis
+  expr_stmt
+    call
+      field close
+        name tcp
+      name lis2
