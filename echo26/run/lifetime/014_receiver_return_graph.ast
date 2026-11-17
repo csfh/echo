@@ -1,0 +1,87 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct bag
+    bind_tilde
+      name items
+      list
+    bind_dollar
+      name add
+      fn
+        param x
+        bind_dollar
+          name xs
+          field items
+            receiver
+        assign
+          target_push
+            name xs
+          name x
+        return
+          receiver
+    bind_dollar
+      name touch
+      fn
+        return
+          receiver
+  bind_dollar
+    name b
+    struct_lit bag
+      field items
+        list
+  bind_tilde
+    name i
+    number 0
+  loop_while
+    binary Lt
+      name i
+      number 50
+    expr_stmt
+      call
+        field add
+          name b
+        list
+          name i
+          binary Mul
+            name i
+            number 2
+    bind_tilde
+      name i
+      binary Add
+        name i
+        number 1
+  expr_stmt
+    call
+      field touch
+        call
+          field touch
+            name b
+  bind_tilde
+    name sum
+    number 0
+  loop_for row
+    field items
+      name b
+    bind_tilde
+      name sum
+      binary Add
+        binary Add
+          name sum
+          index
+            name row
+            number 0
+        index
+          name row
+          number 1
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name sum

@@ -452,4 +452,24 @@ test.it("keys_values_entries", () {
     }
 })
 
+
+; Benchmarks: table directly (no map wrapper) to split wrapper vs table cost.
+test.bench("table_put_100", () {
+    $ t = make()
+    ~ i = 0
+    * i < 100 {
+        t.put(i, i * 3)
+        ~ i = i + 1
+    }
+})
+
+test.bench("table_put_500", () {
+    $ t = make()
+    ~ i = 0
+    * i < 500 {
+        t.put(i, i * 3)
+        ~ i = i + 1
+    }
+})
+
 \ hash_table, make

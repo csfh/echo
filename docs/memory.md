@@ -125,8 +125,8 @@ codegen
 | `ScopeEnter { id }` | Push dynamic ownership frame |
 | `ScopeExit { id }` | Pop frame; release every still-owned handle |
 | `ScopeRegister { value }` | Record a fresh allocation as owned by the current frame |
-| `ScopePromote { value, target }` | **Graph** promote root → target (children with owner==source follow) |
-| `ScopeDisown { value }` | Drop ownership without free (e.g. return transfer) |
+| `ScopePromote { value, target }` | **Graph** promote root → target (children with owner==source follow). **Outward only:** a no-op when the current owner is older than the target frame, or is a foreign (task-captured) value |
+| `ScopeDisown { value }` | **Return transfer:** the callee-owned part of `value`'s graph moves to the caller's frame; allocations the caller already owns are not walked (`^ .` is O(1)) |
 | `ScopeRelease { value }` | Logical release of one value |
 
 `id` is a per-function compile-time id; the same id may re-enter across nested
@@ -139,8 +139,8 @@ calls (each push is a distinct dynamic frame). See [`mir.md`](mir.md).
 | `echo_runtime_scope_enter` | Push ownership frame |
 | `echo_runtime_scope_exit` | Pop frame; release still-owned values |
 | `echo_runtime_scope_register` | Own handle in current frame |
-| `echo_runtime_scope_promote` | Transfer ownership to target scope |
-| `echo_runtime_scope_disown` | Drop ownership without free |
+| `echo_runtime_scope_promote` | Transfer ownership outward to the target scope (never inward; never claims a foreign value) |
+| `echo_runtime_scope_disown` | Return transfer to the caller's frame (bounded by the function boundary, scope id 0); falls back to dropping ownership of the whole graph when there is no caller frame |
 | `echo_runtime_scope_release` | Logical release one value |
 | `echo_runtime_scope_enqueue_release` | Logical release + enqueue for deferred free |
 | `echo_runtime_scope_drain_deferred` | Physical free of the deferred batch |
@@ -196,3 +196,62 @@ New heap kinds without scope registration are incomplete work.
 | Vocabulary | [`glossary.md`](glossary.md) — *scope-owned memory*, *promotion / demotion / release* |
 | Design/impl checklist row | [`roadmap.md`](roadmap.md) § Memory reclamation |
 | This map | `docs/memory.md` |
+
+### Return transfer, store barrier, adoption, pins
+
+Rules that keep ownership cost proportional to the allocations that actually
+change owner, not to the size of the graph they live in, and keep values alive
+while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
+
+- **Bounded return.** Every function body (and top-level code) is scope id `0`;
+  nested blocks use ids >= 1. `echo_runtime_scope_disown` finds the innermost
+  frame with id `0` (the returning function), and rehomes the returned value
+  plus every reachable allocation owned by that frame or a nested block above
+  it to the frame below (the caller). It stops at any allocation owned further
+  down, so `^ .` or returning a parameter costs one lookup. With no frame below
+  the boundary it falls back to dropping ownership of the whole graph.
+- **Store barrier.** `list_push`, `list_set` and `struct_set` check the stored
+  value: if it is owned by a frame newer than the container's owner, its graph
+  (the part owned by that frame) is rehomed to the container's frame. A value a
+  callee allocates and pushes into a receiver the caller owns (a hash-table
+  entry in a bucket) therefore outlives the callee's frame. A value stored into
+  a foreign (task-captured) container is pinned: it outlives every frame of the
+  worker and is leaked rather than freed.
+- **Adoption on register.** `echo_runtime_scope_register(root)` also owns every
+  *unowned* managed allocation reachable from `root` (stopping at anything that
+  already has an owner). Nested literals (`bag { items: [] }`) and natives that
+  build graphs (json, http headers) allocate inner values nobody registers; the
+  store barrier and the bounded return can only protect containers that have an
+  owner. Natives that build nested values may still register them directly
+  (`list_new_empty_lists` does).
+- **Outward-only promote.** Promotion extends a lifetime outward. A promote whose
+  target frame is younger than the value's current owner is a no-op. This
+  matters because the MIR promotes names nested in a literal to the literal's
+  scope id: `$ wrap = [g]` in a callee promotes parameter `g` to scope id `0`,
+  which is also the caller's id, and the runtime resolves an id to the
+  *innermost* frame with it, the callee's own. Moving `g` there freed the
+  caller's value at the callee's exit. Demotion (an inward promote) is therefore
+  never performed at runtime: values stay with their older owner.
+- **Foreign pins for tasks.** A task body runs on a worker whose scope state
+  knows nothing about the spawner's values. `run_task_inner` pins the captured
+  arguments and everything reachable from them as *foreign* for the run: no
+  frame of the worker adopts, moves or frees them. Values the thread already
+  owns (a task run inline on the spawning thread) are left alone.
+
+The invariant these rely on: **every live managed allocation reachable from an
+owned one is itself owned, or is pinned foreign.**
+
+**Known gaps (follow-ups, not yet fixed):**
+
+- About one handle leaks per `hash_table.put` (suspected: a native temporary
+  passed inline, such as the `reflect.key_bytes` buffer). Measured: +1 live
+  handle per `put`, +0 per `make()`.
+- The *spawner's* frame can free a value passed to a task before an unjoined
+  task has read it (pins protect the worker side only). Spawn and join in the
+  same frame is fine.
+- A worker-local value stored into a captured container is leaked (pinned), not
+  freed.
+- Allocations made on another thread are unowned from this thread's point of
+  view (the scope state is thread-local).
+- `std/store` handles are bare `Box<u8>` without a heap header; walking a
+  registered store handle reads past it.

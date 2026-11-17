@@ -1,0 +1,23 @@
+; A task body that wraps a captured value must not free it: the spawner still owns it.
+/ std/io
+/ std/str
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = [81, 82, 83]
+    $ c = [71, 72, 73]
+    ^ a[0] + b[0] + c[0]
+}
+
+$ g = [5, 6, 7]
++ job = () [g] {
+    $ wrap = [g]
+    ^ wrap[0][1]
+}
+- v = job
+~ i = 0
+* i < 200 {
+    $ x = churn()
+    ~ i = i + 1
+}
+io.print(str.from_int(v + g[0] + g[1] + g[2]))

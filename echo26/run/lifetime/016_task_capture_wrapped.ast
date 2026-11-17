@@ -1,0 +1,100 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name churn
+    fn
+      bind_dollar
+        name a
+        list
+          number 91
+          number 92
+          number 93
+      bind_dollar
+        name b
+        list
+          number 81
+          number 82
+          number 83
+      bind_dollar
+        name c
+        list
+          number 71
+          number 72
+          number 73
+      return
+        binary Add
+          binary Add
+            index
+              name a
+              number 0
+            index
+              name b
+              number 0
+          index
+            name c
+            number 0
+  bind_dollar
+    name g
+    list
+      number 5
+      number 6
+      number 7
+  task_spawn
+    bind job
+    closure
+      capture g
+      bind_dollar
+        name wrap
+        list
+          name g
+      return
+        index
+          index
+            name wrap
+            number 0
+          number 1
+  task_join
+    bind v
+    handle
+      name job
+  bind_tilde
+    name i
+    number 0
+  loop_while
+    binary Lt
+      name i
+      number 200
+    bind_dollar
+      name x
+      call
+        name churn
+    bind_tilde
+      name i
+      binary Add
+        name i
+        number 1
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        binary Add
+          binary Add
+            binary Add
+              name v
+              index
+                name g
+                number 0
+            index
+              name g
+              number 1
+          index
+            name g
+            number 2

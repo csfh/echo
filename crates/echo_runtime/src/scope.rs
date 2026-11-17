@@ -3,14 +3,52 @@
 //! Every managed heap handle is registered to exactly one owning scope.
 //! **Graph promotion** (region evacuation): escape of a root rehomes every
 //! reachable allocation still owned by the root's source frame. No tracing GC.
+//!
+//! Two rules keep the cost proportional to what moves, not to graph size:
+//! **bounded return** ([`echo_runtime_scope_disown`]: hand the callee-owned part
+//! of a returned graph to the caller, stop at caller-owned allocations) and the
+//! **store barrier** ([`store_barrier`]: a value stored into an older frame's
+//! container moves to that frame), plus **adoption** (registering a root also owns
+//! its unowned descendants) so both rules can see every container. Promotion is
+//! **outward only**, and task captures are pinned as **foreign** for the run of
+//! the task body ([`pin_foreign_graphs`]). See `docs/memory.md`.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::{
     HEAP_MAGIC, KIND_BYTES, KIND_FLOAT, KIND_FN, KIND_LIST, KIND_LOCATOR, KIND_RANGE, KIND_STRING,
     KIND_STRUCT, header_at, list_elems, struct_fields,
 };
+
+/// Hasher for heap-handle keys. Handles are distinct 8-byte-aligned addresses, so
+/// one multiplicative mix is enough; std's SipHash made every ownership lookup
+/// (register, store barrier, return transfer, exit) several times slower.
+#[derive(Default)]
+struct HandleHasher(u64);
+
+impl Hasher for HandleHasher {
+    fn finish(&self) -> u64 {
+        // Fold the well-mixed high bits down: handles are 8-byte aligned, so the
+        // product's low bits stay zero and hashbrown indexes by the low bits.
+        self.0 ^ (self.0 >> 32)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+
+    fn write_i64(&mut self, n: i64) {
+        self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type HandleBuild = BuildHasherDefault<HandleHasher>;
+type HandleMap<V> = HashMap<i64, V, HandleBuild>;
+type HandleSet = HashSet<i64, HandleBuild>;
 
 /// Logical tombstone: handle may still be in memory until deferred free runs.
 #[derive(Default)]
@@ -19,9 +57,9 @@ struct ScopeState {
     stack: Vec<ScopeFrame>,
     /// handle → stack index of the owning frame (exactly one owner when live).
     /// Indices are invalidated on pop; exit path frees via the popped frame set.
-    owner: HashMap<i64, usize>,
+    owner: HandleMap<usize>,
     /// Logically released; physical free may be deferred.
-    dead: HashSet<i64>,
+    dead: HandleSet,
     /// Deferred physical frees (event-loop batching).
     deferred: Vec<i64>,
     /// Monotonic epoch for graph-promote visit marks (header.promotion_epoch).
@@ -30,7 +68,7 @@ struct ScopeState {
 
 struct ScopeFrame {
     id: u32,
-    owned: HashSet<i64>,
+    owned: HandleSet,
 }
 
 thread_local! {
@@ -46,7 +84,7 @@ pub extern "C" fn echo_runtime_scope_enter(id: i64) {
         let mut st = c.borrow_mut();
         st.stack.push(ScopeFrame {
             id,
-            owned: HashSet::new(),
+            owned: HandleSet::default(),
         });
     });
 }
@@ -73,7 +111,64 @@ pub extern "C" fn echo_runtime_scope_register(handle: i64) {
         };
         st.stack[idx].owned.insert(handle);
         st.owner.insert(handle, idx);
+        adopt_unowned_descendants(&mut st, handle, idx);
     });
+}
+
+/// Own every unowned managed allocation reachable from `root` in frame `idx`.
+///
+/// Nested literals (`bag { items: [] }`) and natives that build graphs (json,
+/// http headers) allocate inner values that nobody registers: only the outer
+/// value reaches `scope_register`. Without an owner the store barrier and the
+/// bounded return cannot see those inner containers, so a callee's local stored
+/// into one would be freed at the callee's exit while still reachable. The walk
+/// stops at allocations that already have an owner, so it only visits what it
+/// adopts (plus the immediate scalars of those nodes).
+fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize) {
+    let epoch = st.promote_epoch.wrapping_add(1).max(1);
+    st.promote_epoch = epoch;
+    let mut queue = VecDeque::new();
+    if mark_epoch(root, epoch) {
+        queue.push_back(root);
+    }
+    while let Some(h) = queue.pop_front() {
+        for child in child_candidates(h) {
+            if st.owner.contains_key(&child) || st.dead.contains(&child) {
+                continue;
+            }
+            if !is_managed_handle(child) || !mark_epoch(child, epoch) {
+                continue;
+            }
+            st.stack[idx].owned.insert(child);
+            st.owner.insert(child, idx);
+            queue.push_back(child);
+        }
+    }
+}
+
+/// Values stored in `handle`'s list elements / struct fields that could be heap
+/// handles. Handles are `Box` pointers of 8-byte-aligned types, so a value that is
+/// misaligned or below the first page cannot be one: skipping those is exact, and
+/// spares the live-set lock for most integers.
+fn child_candidates(handle: i64) -> Vec<i64> {
+    let Some(h) = (unsafe { header_at(handle) }) else {
+        return Vec::new();
+    };
+    let plausible = |v: &i64| *v >= 4096 && *v & 7 == 0;
+    match unsafe { (*h).kind } {
+        KIND_LIST => list_elems(handle)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(plausible)
+            .collect(),
+        KIND_STRUCT => struct_fields(handle)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, v)| v)
+            .filter(plausible)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Move ownership of `handle` **and its managed graph** to open scope `target_id`.
@@ -87,6 +182,12 @@ pub extern "C" fn echo_runtime_scope_register(handle: i64) {
 /// the **innermost** open frame with that id.
 ///
 /// Unowned root: rehome root only to target (no walk).
+///
+/// **Outward only:** if the root's owner is already older than the target frame,
+/// or is a foreign (task-captured) value, this is a no-op. A function id can name
+/// the caller's frame and the callee's at once (`$ wrap = [g]` promotes `g` to
+/// scope id 0), and the innermost match is the callee's: moving a caller-owned
+/// value there would free it when the callee exits.
 #[unsafe(no_mangle)]
 pub extern "C" fn echo_runtime_scope_promote(handle: i64, target_id: i64) {
     echo_runtime_scope_promote_graph(handle, target_id);
@@ -117,37 +218,54 @@ pub extern "C" fn echo_runtime_scope_promote_graph(handle: i64, target_id: i64) 
         if source_idx == target_idx {
             return;
         }
+        if source_idx == FOREIGN_OWNER {
+            // Another thread's value (a task capture): never claimed by a frame here.
+            return;
+        }
+        if source_idx < target_idx {
+            // Promotion extends a lifetime outward. The owner is already older than
+            // the target frame, so there is nothing to extend; moving the value
+            // inward would free it when the shorter-lived frame exits. This happens
+            // for real: a callee wrapping its parameter (`$ wrap = [g]`) promotes
+            // `g` to scope id 0, which is also the caller's id, and the runtime
+            // resolves that id to the callee's own (innermost) frame.
+            return;
+        }
         if source_idx >= st.stack.len() {
             rehome(&mut st, handle, target_idx);
             return;
         }
 
-        // New promotion epoch (never 0 after first promote).
-        let epoch = st.promote_epoch.wrapping_add(1).max(1);
-        st.promote_epoch = epoch;
-
-        let mut queue = VecDeque::new();
-        if mark_epoch(handle, epoch) {
-            queue.push_back(handle);
-        }
-
-        while let Some(h) = queue.pop_front() {
-            // Only evacuate allocations still owned by the source frame.
-            match st.owner.get(&h).copied() {
-                Some(idx) if idx == source_idx => {}
-                _ => continue,
-            }
-            rehome(&mut st, h, target_idx);
-            for child in managed_children(h) {
-                if !is_managed_handle(child) {
-                    continue;
-                }
-                if mark_epoch(child, epoch) {
-                    queue.push_back(child);
-                }
-            }
-        }
+        promote_owned_graph(&mut st, handle, source_idx, target_idx);
     });
+}
+
+/// Rehome `handle` and every reachable managed allocation still owned by frame
+/// `source_idx` to frame `target_idx`. Allocations owned by other frames are left
+/// alone (and not walked past), so the cost follows the nodes that actually move.
+fn promote_owned_graph(st: &mut ScopeState, handle: i64, source_idx: usize, target_idx: usize) {
+    // New promotion epoch (never 0 after first promote).
+    let epoch = st.promote_epoch.wrapping_add(1).max(1);
+    st.promote_epoch = epoch;
+
+    let mut queue = VecDeque::new();
+    if mark_epoch(handle, epoch) {
+        queue.push_back(handle);
+    }
+
+    while let Some(h) = queue.pop_front() {
+        // Only evacuate allocations still owned by the source frame.
+        match st.owner.get(&h).copied() {
+            Some(idx) if idx == source_idx => {}
+            _ => continue,
+        }
+        rehome(st, h, target_idx);
+        for child in managed_children(h) {
+            if mark_epoch(child, epoch) {
+                queue.push_back(child);
+            }
+        }
+    }
 }
 
 /// Rehome a single handle to `target_idx` (must be valid stack index).
@@ -164,7 +282,9 @@ fn rehome(st: &mut ScopeState, handle: i64, target_idx: usize) {
             f.owned.remove(&handle);
         }
     }
-    if target_idx < st.stack.len() {
+    if target_idx == FOREIGN_OWNER {
+        st.owner.insert(handle, FOREIGN_OWNER);
+    } else if target_idx < st.stack.len() {
         st.stack[target_idx].owned.insert(handle);
         st.owner.insert(handle, target_idx);
     }
@@ -210,12 +330,32 @@ fn managed_children(handle: i64) -> Vec<i64> {
     }
 }
 
-/// Remove ownership without free (e.g. return / transfer out of analysis).
+/// Owner index meaning "owned by another thread / by nobody here": never freed by
+/// any frame of this thread, never moved, never adopted. Task bodies pin the
+/// values they capture this way (see [`pin_foreign_graphs`]).
+const FOREIGN_OWNER: usize = usize::MAX;
+
+/// Scope id of every function body (and of top-level code): `lifetime::ROOT_SCOPE`.
+/// Nested block scopes use ids >= 1, so the innermost frame with this id is the
+/// frame of the function currently returning.
+const FUNCTION_SCOPE_ID: u32 = 0;
+
+/// A function returns `handle`: hand its callee-owned part to the caller.
 ///
-/// **Graph disown:** the handle and every managed child reachable through list
-/// elements / struct fields leave ownership together. Returning a nest like
-/// `holder = [xs]` must not free `xs` on the subsequent scope exit while
-/// `holder` escapes.
+/// **Bounded return:** the returned value and every reachable allocation owned by
+/// the returning function's frames (the function frame and any nested block
+/// frames above it) are rehomed to the caller's innermost frame, so the caller's
+/// scope exit frees them. The walk stops at any allocation owned by a frame below
+/// the function boundary: the callee never owned those, so returning the receiver
+/// (`^ .`) or a parameter costs one lookup, not a walk over the whole graph.
+///
+/// Values stored into caller-owned containers were already rehomed by the
+/// [`store_barrier`], so a caller-owned container never points at a callee-owned
+/// value. Unowned allocations are left alone.
+///
+/// Fallback (no frame below the function boundary, e.g. a task body or the
+/// program's entry code): the old **graph disown**, which strips ownership of the
+/// whole reachable graph so nothing is freed under the returned value.
 #[unsafe(no_mangle)]
 pub extern "C" fn echo_runtime_scope_disown(handle: i64) {
     if handle == 0 {
@@ -227,18 +367,142 @@ pub extern "C" fn echo_runtime_scope_disown(handle: i64) {
             // Bare integers / non-heap: no-op (scalar return temps).
             return;
         }
-        let mut queue = VecDeque::new();
+        match st.stack.iter().rposition(|f| f.id == FUNCTION_SCOPE_ID) {
+            Some(boundary) if boundary > 0 => return_to_caller(&mut st, handle, boundary),
+            _ => strip_graph(&mut st, handle),
+        }
+    });
+}
+
+/// Rehome the callee-owned part of the graph under `handle` (owner frame index
+/// >= `boundary`) into the caller's innermost frame (`boundary - 1`).
+fn return_to_caller(st: &mut ScopeState, handle: i64, boundary: usize) {
+    let caller = boundary - 1;
+    let epoch = st.promote_epoch.wrapping_add(1).max(1);
+    st.promote_epoch = epoch;
+
+    let mut queue = VecDeque::new();
+    if mark_epoch(handle, epoch) {
         queue.push_back(handle);
-        let mut seen = HashSet::new();
-        while let Some(h) = queue.pop_front() {
-            if !seen.insert(h) {
-                continue;
+    }
+    while let Some(h) = queue.pop_front() {
+        match st.owner.get(&h).copied() {
+            Some(idx) if idx >= boundary && idx != FOREIGN_OWNER => {}
+            // Owned below the boundary (caller's) or unowned: not ours to move.
+            _ => continue,
+        }
+        rehome(st, h, caller);
+        for child in managed_children(h) {
+            if mark_epoch(child, epoch) {
+                queue.push_back(child);
             }
-            disown_one(&mut st, h);
-            for child in managed_children(h) {
-                if is_managed_handle(child) {
-                    queue.push_back(child);
+        }
+    }
+}
+
+/// Remove ownership of `handle` and every managed child reachable through list
+/// elements / struct fields, without freeing (fallback for [`echo_runtime_scope_disown`]).
+fn strip_graph(st: &mut ScopeState, handle: i64) {
+    let mut queue = VecDeque::new();
+    queue.push_back(handle);
+    let mut seen = HandleSet::default();
+    while let Some(h) = queue.pop_front() {
+        if !seen.insert(h) {
+            continue;
+        }
+        disown_one(st, h);
+        for child in managed_children(h) {
+            if is_managed_handle(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+}
+
+/// Store barrier for `container[...] = value` / `push` / field set.
+///
+/// If `value` is owned by a **newer** frame than `container`, the container would
+/// outlive it: rehome the value's graph (the part owned by the value's frame) to
+/// the container's frame. A value allocated in a callee and pushed into a
+/// receiver graph the caller owns (a hash-table entry in a bucket) therefore
+/// survives the callee's frame exit. Costs two owner lookups when nothing moves.
+pub(crate) fn store_barrier(container: i64, value: i64) {
+    if container == 0 || value == 0 {
+        return;
+    }
+    STATE.with(|c| {
+        // A native may run while scope state is borrowed (never expected); skip then.
+        let Ok(mut st) = c.try_borrow_mut() else {
+            return;
+        };
+        // Value first: most stored values are plain integers, which miss here.
+        let Some(&v_idx) = st.owner.get(&value) else {
+            return;
+        };
+        let Some(&c_idx) = st.owner.get(&container) else {
+            return;
+        };
+        if v_idx >= st.stack.len() {
+            // Foreign (or stale) value: not ours to move.
+            return;
+        }
+        if c_idx == FOREIGN_OWNER {
+            // The container outlives every frame of this thread: pin the value's
+            // graph (leaked, like an unowned value) instead of freeing it at exit.
+            promote_owned_graph(&mut st, value, v_idx, FOREIGN_OWNER);
+        } else if v_idx > c_idx {
+            promote_owned_graph(&mut st, value, v_idx, c_idx);
+        }
+    });
+}
+
+/// Pin `args` and everything reachable from them that this thread does not own as
+/// [`FOREIGN_OWNER`]; returns the pinned handles for [`unpin_foreign`].
+///
+/// A task body runs on a worker thread whose scope state knows nothing about the
+/// spawner's values, so adoption would otherwise claim a captured value into the
+/// worker's frame and free it at task exit while the spawner still uses it.
+/// Values this thread already owns (a task run inline on the spawning thread) are
+/// left alone.
+pub(crate) fn pin_foreign_graphs(args: &[i64]) -> Vec<i64> {
+    let mut pinned = Vec::new();
+    STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        let epoch = st.promote_epoch.wrapping_add(1).max(1);
+        st.promote_epoch = epoch;
+        let mut queue = VecDeque::new();
+        for &a in args {
+            if a != 0 && !st.owner.contains_key(&a) && is_managed_handle(a) && mark_epoch(a, epoch)
+            {
+                st.owner.insert(a, FOREIGN_OWNER);
+                pinned.push(a);
+                queue.push_back(a);
+            }
+        }
+        while let Some(h) = queue.pop_front() {
+            for child in child_candidates(h) {
+                if st.owner.contains_key(&child) {
+                    continue;
                 }
+                if !is_managed_handle(child) || !mark_epoch(child, epoch) {
+                    continue;
+                }
+                st.owner.insert(child, FOREIGN_OWNER);
+                pinned.push(child);
+                queue.push_back(child);
+            }
+        }
+    });
+    pinned
+}
+
+/// Drop the pins taken by [`pin_foreign_graphs`] (only those still foreign).
+pub(crate) fn unpin_foreign(pinned: &[i64]) {
+    STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        for h in pinned {
+            if st.owner.get(h) == Some(&FOREIGN_OWNER) {
+                st.owner.remove(h);
             }
         }
     });
@@ -551,6 +815,324 @@ mod tests {
         // Manual free for test cleanup (not scope-owned).
         physical_free(child);
         physical_free(holder);
+        test_reset();
+    }
+
+    // Function bodies (and top-level code) all use scope id 0 (`ROOT_SCOPE`), so a
+    // call is `enter(0)` nested inside the caller's own `enter(0)`.
+
+    /// `^ .` inside a method returns a receiver the **caller** owns. The callee
+    /// never owned it, so returning it must not strip the caller's ownership of the
+    /// receiver graph; otherwise the caller's scope exit never frees it (leak).
+    #[test]
+    fn return_of_caller_owned_graph_keeps_caller_ownership() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0); // caller frame
+        let child = echo_runtime_list_new();
+        echo_runtime_scope_register(child);
+        let holder = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(holder, child);
+        }
+        echo_runtime_scope_register(holder);
+
+        echo_runtime_scope_enter(0); // callee frame (the method body)
+        echo_runtime_scope_disown(holder); // `^ .`
+        echo_runtime_scope_exit(0);
+
+        assert!(
+            test_is_owned(holder),
+            "returning the receiver must not strip the caller's ownership"
+        );
+        assert!(
+            test_is_owned(child),
+            "returning the receiver must not strip ownership of its children"
+        );
+        assert!(crate::is_live_heap(holder) && crate::is_live_heap(child));
+
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(holder) && !crate::is_live_heap(child),
+            "caller scope exit must free the receiver graph (no leak)"
+        );
+        test_reset();
+    }
+
+    /// Store barrier: the callee allocates `child` (owned by the callee frame) and
+    /// pushes it into `holder`, which the caller owns (e.g. `hash_table.put`
+    /// pushing a fresh entry into a bucket of the receiver). The callee frame exit
+    /// must not free `child` while `holder` still points at it.
+    #[test]
+    fn store_into_caller_owned_container_rehomes_value_to_container_owner() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0); // caller frame
+        let holder = echo_runtime_list_new();
+        echo_runtime_scope_register(holder);
+
+        echo_runtime_scope_enter(0); // callee frame
+        let child = echo_runtime_list_new();
+        echo_runtime_scope_register(child);
+        unsafe {
+            echo_runtime_list_push(holder, child);
+        }
+        echo_runtime_scope_disown(holder); // `^ .`
+        echo_runtime_scope_exit(0);
+
+        assert!(
+            crate::is_live_heap(child),
+            "callee exit must not free a value stored into a caller-owned container"
+        );
+        assert!(
+            test_is_owned(child),
+            "child must now be owned by the caller"
+        );
+        assert_eq!(unsafe { crate::echo_runtime_list_get(holder, 0) }, child);
+
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(holder) && !crate::is_live_heap(child),
+            "caller scope exit must free both"
+        );
+        test_reset();
+    }
+
+    /// Fresh return (`make()` building a graph): the whole callee-owned graph moves
+    /// to the caller's frame and is freed with it, not left unowned forever.
+    #[test]
+    fn return_of_fresh_graph_transfers_whole_graph_to_caller() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0); // caller frame
+
+        echo_runtime_scope_enter(0); // callee frame
+        let child = echo_runtime_list_new();
+        echo_runtime_scope_register(child);
+        let holder = echo_runtime_list_new();
+        echo_runtime_scope_register(holder);
+        unsafe {
+            echo_runtime_list_push(holder, child);
+        }
+        echo_runtime_scope_disown(holder); // `^ holder`
+        echo_runtime_scope_exit(0);
+
+        assert!(crate::is_live_heap(holder) && crate::is_live_heap(child));
+        assert!(test_is_owned(holder), "holder must be owned by the caller");
+        assert!(test_is_owned(child), "child must be owned by the caller");
+
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(holder) && !crate::is_live_heap(child),
+            "caller scope exit must free the returned graph (no leak)"
+        );
+        test_reset();
+    }
+
+    /// Registering a root also owns its unowned descendants (nested literals such
+    /// as `bag { items: [] }` allocate the inner list inline, and only the outer
+    /// value is registered). Otherwise the inner container has no owner and the
+    /// store barrier cannot protect what is stored into it.
+    #[test]
+    fn register_adopts_unowned_descendants_into_the_roots_frame() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let inner = echo_runtime_list_new(); // inline nested allocation: never registered
+        let outer = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(outer, inner);
+        }
+        echo_runtime_scope_register(outer);
+        assert!(test_is_owned(outer));
+        assert!(
+            test_is_owned(inner),
+            "unowned child must be adopted with its root"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(outer) && !crate::is_live_heap(inner),
+            "both freed with the frame"
+        );
+        test_reset();
+    }
+
+    /// Adoption stops at allocations another frame already owns.
+    #[test]
+    fn register_does_not_adopt_children_owned_by_another_frame() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0); // older frame
+        let shared = echo_runtime_list_new();
+        echo_runtime_scope_register(shared);
+        echo_runtime_scope_enter(1); // newer frame
+        let holder = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(holder, shared);
+        }
+        echo_runtime_scope_register(holder);
+        echo_runtime_scope_exit(1);
+        assert!(
+            crate::is_live_heap(shared) && test_is_owned(shared),
+            "a child owned by an older frame must survive the newer frame's exit"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(shared));
+        test_reset();
+    }
+
+    /// The failing real-world shape: a callee stores a local into a list that was
+    /// built inline inside the caller's struct literal, then returns the receiver.
+    #[test]
+    fn callee_store_into_inline_nested_container_survives_return() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0); // caller
+        let items = echo_runtime_list_new(); // `bag { items: [] }`: inline, unregistered
+        let bag = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(bag, items);
+        }
+        echo_runtime_scope_register(bag);
+
+        echo_runtime_scope_enter(0); // callee: `$ v = [..]; ~ xs[] = v; ^ .`
+        let v = echo_runtime_list_new();
+        echo_runtime_scope_register(v);
+        unsafe {
+            echo_runtime_list_push(items, v);
+        }
+        echo_runtime_scope_disown(bag);
+        echo_runtime_scope_exit(0);
+
+        assert!(
+            crate::is_live_heap(v),
+            "value stored into the receiver graph must outlive the callee frame"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(v) && !crate::is_live_heap(items) && !crate::is_live_heap(bag)
+        );
+        test_reset();
+    }
+
+    /// A task body runs on a worker whose scope state does not know the spawner's
+    /// values. Values captured by the task are pinned as foreign for the run: the
+    /// worker's frames must neither adopt nor free them.
+    #[test]
+    fn pinned_foreign_values_are_not_adopted_or_freed_by_the_worker_frame() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        let captured = echo_runtime_list_new(); // owned by the spawner thread, unknown here
+        let pinned = pin_foreign_graphs(&[captured]);
+        assert_eq!(pinned, vec![captured]);
+
+        echo_runtime_scope_enter(0); // worker task frame
+        let wrap = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(wrap, captured); // `$ wrap = [g]`
+        }
+        echo_runtime_scope_register(wrap); // adoption must skip `captured`
+        echo_runtime_scope_exit(0);
+
+        assert!(
+            !crate::is_live_heap(wrap),
+            "the worker's own value is freed"
+        );
+        assert!(
+            crate::is_live_heap(captured),
+            "the spawner's captured value must survive the worker frame"
+        );
+        unpin_foreign(&pinned);
+        assert!(!test_is_owned(captured));
+        physical_free(captured);
+        test_reset();
+    }
+
+    /// A worker local stored into a captured (foreign) container outlives the
+    /// worker frame, so it must not be freed with it.
+    #[test]
+    fn local_stored_into_foreign_container_is_not_freed_with_the_worker_frame() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        let shared = echo_runtime_list_new();
+        let pinned = pin_foreign_graphs(&[shared]);
+
+        echo_runtime_scope_enter(0);
+        let local = echo_runtime_list_new();
+        echo_runtime_scope_register(local);
+        unsafe {
+            echo_runtime_list_push(shared, local);
+        }
+        echo_runtime_scope_exit(0);
+
+        assert!(
+            crate::is_live_heap(local),
+            "a value stored into a foreign container must outlive the worker frame"
+        );
+        unpin_foreign(&pinned);
+        physical_free(local);
+        physical_free(shared);
+        test_reset();
+    }
+
+    /// Promote extends a value's lifetime *outward*. A callee wrapping its
+    /// parameter (`$ wrap = [g]`) promotes `g` to scope id 0, which is also the
+    /// caller's id; the runtime resolves it to the callee's own frame, and moving
+    /// `g` there would free the caller's value at the callee's exit.
+    #[test]
+    fn promote_never_moves_ownership_inward() {
+        test_reset();
+        echo_runtime_scope_enter(0); // caller frame
+        let g = echo_runtime_list_new();
+        echo_runtime_scope_register(g);
+
+        echo_runtime_scope_enter(0); // callee frame (same compile-time id)
+        echo_runtime_scope_promote(g, 0); // resolves to the callee's frame
+        echo_runtime_scope_exit(0);
+
+        assert!(
+            crate::is_live_heap(g) && test_is_owned(g),
+            "a value owned by the caller must stay owned by the caller"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(g));
+        test_reset();
+    }
+
+    /// Promoting a foreign (pinned, other-thread) value must not claim it.
+    #[test]
+    fn promote_never_claims_a_foreign_value() {
+        test_reset();
+        let g = echo_runtime_list_new();
+        let pinned = pin_foreign_graphs(&[g]);
+        echo_runtime_scope_enter(0);
+        echo_runtime_scope_promote(g, 0);
+        echo_runtime_scope_exit(0);
+        assert!(
+            crate::is_live_heap(g),
+            "the worker frame must not free the spawner's value"
+        );
+        unpin_foreign(&pinned);
+        physical_free(g);
+        test_reset();
+    }
+
+    /// `list_new_empty_lists` allocates the inner lists itself, so it must own them.
+    #[test]
+    fn new_empty_lists_children_are_owned_and_freed_with_the_frame() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let outer = crate::echo_runtime_list_new_empty_lists(5);
+        echo_runtime_scope_register(outer);
+        let children = crate::list_elems(outer).expect("outer is a list");
+        assert_eq!(children.len(), 5);
+        assert!(children.iter().all(|&c| test_is_owned(c)));
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(outer));
+        assert!(
+            children.iter().all(|&c| !crate::is_live_heap(c)),
+            "inner lists must be freed with the frame"
+        );
         test_reset();
     }
 

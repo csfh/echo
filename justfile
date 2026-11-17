@@ -135,10 +135,12 @@ algo-bench O="2": xo-ensure
       examples/algos/gcd.echo \
       examples/algos/list.echo \
       examples/algos/primes.echo \
+      examples/algos/receiver_return.echo \
       examples/algos/sort.echo \
       std/list.echo \
       std/bytes.echo \
       std/collections/map.echo \
+      std/collections/hash_table.echo \
       std/crypto/hash/sip.echo \
       std/crypto/hash/sha256.echo \
       --bench-out .xo/bench/algo-last.jsonl \

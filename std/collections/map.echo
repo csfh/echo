@@ -163,6 +163,51 @@ test.it("make_put_get", () {
     }
 })
 
+test.it("many_puts_survive_growth_and_overwrite", () {
+    $ m = make()
+    ~ i = 0
+    * i < 700 {
+        m.put(i, i * 3)
+        ~ i = i + 1
+    }
+    test.eq(m.len(), 700)
+    ~ j = 0
+    * j < 700 {
+        | m.get(j) {
+            $ v {
+                test.eq(v, j * 3)
+            }
+            : {
+                test.fail("missing key after growth")
+            }
+        }
+        ~ j = j + 1
+    }
+    ; Overwrite every even key: len unchanged, odd keys untouched.
+    ~ k = 0
+    * k < 700 {
+        m.put(k, 0)
+        ~ k = k + 2
+    }
+    test.eq(m.len(), 700)
+    | m.get(2) {
+        $ v {
+            test.eq(v, 0)
+        }
+        : {
+            test.fail("missing 2")
+        }
+    }
+    | m.get(3) {
+        $ v {
+            test.eq(v, 9)
+        }
+        : {
+            test.fail("missing 3")
+        }
+    }
+})
+
 ; Benchmarks: real map API (seed + get in-body).
 test.bench("put_get_fresh", () {
     $ m = make()
@@ -172,6 +217,44 @@ test.bench("put_get_fresh", () {
     | m.get(2) {
         $ v {}
         : {}
+    }
+})
+
+; Scaling series: seed_100 / seed_500 / seed_1k_get. Per-put cost must not grow
+; with map size (a linear-in-n put makes these ratios ~25x and ~100x instead of ~5x, ~10x).
+test.bench("seed_100", () {
+    $ m = make()
+    ~ i = 0
+    * i < 100 {
+        m.put(i, i * 3)
+        ~ i = i + 1
+    }
+})
+
+test.bench("seed_500", () {
+    $ m = make()
+    ~ i = 0
+    * i < 500 {
+        m.put(i, i * 3)
+        ~ i = i + 1
+    }
+})
+
+; Read path only matters once seeding is cheap; `get` on a 100-entry map x100.
+test.bench("get_100x100", () {
+    $ m = make()
+    ~ i = 0
+    * i < 100 {
+        m.put(i, i)
+        ~ i = i + 1
+    }
+    ~ j = 0
+    * j < 100 {
+        | m.get(j) {
+            $ v {}
+            : {}
+        }
+        ~ j = j + 1
     }
 })
 

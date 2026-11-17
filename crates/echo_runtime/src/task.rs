@@ -459,6 +459,10 @@ pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
             TaskState::Pending => *st = TaskState::Running,
         }
     }
+    // The body runs on a worker whose scope state does not know the spawner's
+    // values: pin what it captured so its frames never adopt or free them.
+    let argc = usize::from(inner.argc).min(MAX_TASK_ARGS);
+    let pinned = crate::scope::pin_foreign_graphs(&inner.args[..argc]);
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if inner.shape == 1 || inner.shape == 2 {
             invoke_wide(inner.entry, inner.argc, &inner.args)
@@ -469,6 +473,7 @@ pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
         Ok(v) => TaskState::Finished(v),
         Err(_) => TaskState::Failed,
     };
+    crate::scope::unpin_foreign(&pinned);
     {
         let mut st = inner.state.lock().expect("task state");
         *st = result;

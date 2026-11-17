@@ -1,0 +1,26 @@
+; Many puts cross the bucket growth thresholds; every key stays readable and len is exact.
+/ std/io
+/ std/str
+/ std/collections/map
+
+$ m = map.make()
+~ i = 0
+* i < 300 {
+    m.put(i, i * 2)
+    ~ i = i + 1
+}
+io.print(str.from_int(m.len()))
+~ sum = 0
+~ j = 0
+* j < 300 {
+    | m.get(j) {
+        $ v {
+            ~ sum = sum + v
+        }
+        : {
+            io.print("miss")
+        }
+    }
+    ~ j = j + 1
+}
+io.print(str.from_int(sum))

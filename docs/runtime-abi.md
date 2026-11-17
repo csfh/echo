@@ -186,9 +186,9 @@ scope.
 | `echo_runtime_scope_enter` | `void (i64 scope_id)` | Push ownership frame |
 | `echo_runtime_scope_exit` | `void (i64 scope_id)` | Pop frame; release still-owned values |
 | `echo_runtime_scope_register` | `void (i64 handle)` | Own handle in current frame |
-| `echo_runtime_scope_promote` | `void (i64 handle, i64 target_id)` | **Graph** promote: root + reachable owner==source → target |
+| `echo_runtime_scope_promote` | `void (i64 handle, i64 target_id)` | **Graph** promote: root + reachable owner==source → target. Outward only: no-op if the owner is already older than the target frame or is a foreign task capture |
 | `echo_runtime_scope_promote_graph` | `void (i64 handle, i64 target_id)` | Same as promote (explicit name) |
-| `echo_runtime_scope_disown` | `void (i64 handle)` | Drop ownership without free |
+| `echo_runtime_scope_disown` | `void (i64 handle)` | Return transfer: rehome the callee-owned part of the graph to the caller's frame; stop at caller-owned allocations. No caller frame (task body, entry code): drop ownership of the whole graph |
 | `echo_runtime_scope_release` | `void (i64 handle)` | Logical release one value |
 | `echo_runtime_scope_enqueue_release` | `void (i64 handle)` | Logical release + enqueue |
 | `echo_runtime_scope_drain_deferred` | `void (void)` | Physical free deferred batch |

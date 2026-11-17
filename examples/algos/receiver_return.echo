@@ -1,0 +1,70 @@
+; Method returns its receiver (`^ .`) — cost must not depend on the receiver's heap graph.
+; Run: xo run examples/algos/receiver_return.echo
+;
+; `touch` does no work but return `.`. The bench bodies build a receiver holding
+; n small lists (no method returns in setup), then call `touch` 200 times.
+; With a size-independent return, touch_graph_1000 stays within a small multiple
+; of touch_graph_10 (setup grows ~100x; the 200 returns must not).
+
+/ std/io
+/ std/str
+/ std/test
+
+% bag {
+    ~ items = []
+
+    $ touch = () {
+        ^ .
+    }
+
+    $ size = () {
+        ^ 0
+    }
+}
+
+$ make_bag = (n) {
+    ~ xs = []
+    ~ i = 0
+    * i < n {
+        ~ xs[] = [i]
+        ~ i = i + 1
+    }
+    ^ bag { items: xs }
+}
+
+$ touch_many = (b, times) {
+    ~ i = 0
+    * i < times {
+        b.touch()
+        ~ i = i + 1
+    }
+    ^ times
+}
+
+$ demo = make_bag(10)
+io.print(str.from_int(touch_many(demo, 5)))
+
+test.bench("touch_graph_0", () {
+    $ g0 = make_bag(0)
+    $ t0 = touch_many(g0, 200)
+})
+
+test.bench("touch_graph_10", () {
+    $ g10 = make_bag(10)
+    $ t10 = touch_many(g10, 200)
+})
+
+test.bench("touch_graph_100", () {
+    $ g100 = make_bag(100)
+    $ t100 = touch_many(g100, 200)
+})
+
+test.bench("touch_graph_1000", () {
+    $ g1000 = make_bag(1000)
+    $ t1000 = touch_many(g1000, 200)
+})
+
+; Setup only (no touches): the floor to subtract from the series above.
+test.bench("setup_graph_1000", () {
+    $ g = make_bag(1000)
+})

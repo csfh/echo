@@ -1,0 +1,30 @@
+; `^ .` returns the receiver: the whole receiver graph (list of lists) stays alive and usable.
+/ std/io
+/ std/str
+
+% bag {
+    ~ items = []
+
+    $ add = (x) {
+        $ xs = .items
+        ~ xs[] = x
+        ^ .
+    }
+
+    $ touch = () {
+        ^ .
+    }
+}
+
+$ b = bag { items: [] }
+~ i = 0
+* i < 50 {
+    b.add([i, i * 2])
+    ~ i = i + 1
+}
+b.touch().touch()
+~ sum = 0
+* row : b.items {
+    ~ sum = sum + row[0] + row[1]
+}
+io.print(str.from_int(sum))
