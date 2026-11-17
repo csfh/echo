@@ -1,0 +1,14 @@
+/ std/io
+
+% box {
+    ~ n = 5
+
+    $ get = () {
+        ^ .n
+    }
+}
+
+$ b = box { n: 7 }
++ t = b.get()
+- v = t
+io.print("v={v}")

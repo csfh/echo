@@ -1,0 +1,30 @@
+; A task captures a local of the function that spawns it. The function returns the task handle and its
+; frame ends long before the task runs: the capture must stay alive until the task is done.
+/ std/io
+/ std/str
+/ std/time
+
+$ spawn_reader = () {
+    $ data = [10, 20, 30]
+    + t = () [data] {
+        time.sleep_ms(80)
+        ^ data[0] + data[1] + data[2]
+    }
+    ^ t
+}
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = str.from_int(777)
+    $ c = [81, 82, 83]
+    ^ a[0] + c[0]
+}
+
+$ job = spawn_reader()
+~ i = 0
+* i < 300 {
+    $ x = churn()
+    ~ i = i + 1
+}
+- v = job
+io.print(str.from_int(v))

@@ -1,0 +1,34 @@
+file
+  import
+    seg std
+    seg io
+  struct box
+    bind_tilde
+      name n
+      number 5
+    bind_dollar
+      name get
+      fn
+        return
+          field n
+            receiver
+  bind_dollar
+    name b
+    struct_lit box
+      field n
+        number 7
+  task_spawn
+    bind t
+    call
+      call
+        field get
+          name b
+  task_join
+    bind v
+    handle
+      name t
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich

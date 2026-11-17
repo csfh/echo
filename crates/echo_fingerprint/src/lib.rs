@@ -28,17 +28,17 @@ pub const INDEX_VERSION: u32 = 3; // PathSeg::DotDot
 pub const INDEX_SCHEMA_VERSION: u32 = 3; // PathSeg::DotDot
 pub const RESOLVER_VERSION: u32 = 5; // `/ ../name` from importer directory
 pub const RESOLVE_SCHEMA_VERSION: u32 = 1;
-pub const SEMANTICS_VERSION: u32 = 20; // # const duration/bytes/locator lits
-pub const HIR_LOWERER_VERSION: u32 = 18; // returns_structs refined across modules; methods too
+pub const SEMANTICS_VERSION: u32 = 21; // sem-task-call: spawned calls must name a function
+pub const HIR_LOWERER_VERSION: u32 = 19; // qualified `+ module.f(args)` is a TaskSpawnFn
 pub const HIR_SCHEMA_VERSION: u32 = 4; // HirExprKind::Range
 /// Bumped when MIR handoff meaning changes (CFG/SSA/for-in, method fallthrough, …).
-pub const MIR_LOWERER_VERSION: u32 = 34; // cross-module return types; cg-method for a known type without the member
+pub const MIR_LOWERER_VERSION: u32 = 35; // qualified spawn resolved to the defining module
 pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
 pub const CODEGEN_VERSION: u32 = 25; // null function value aborts instead of evaluating to 0
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
 /// Bumped when runtime deep eq / identity eq / locator heap changes.
-pub const RUNTIME_ABI_VERSION: u32 = 67; // every handle probe verifies the registry; resource handles registered
+pub const RUNTIME_ABI_VERSION: u32 = 68; // task pins, atomic epochs, wide-task arity 8, LIVE pruned on completion
 pub const STDLIB_VERSION: u32 = 41; // streamed HTTP + std/store + std/git
 pub const DIAGNOSTICS_VERSION: u32 = 1;
 pub const TARGET_OPTIONS_VERSION: u32 = 1;

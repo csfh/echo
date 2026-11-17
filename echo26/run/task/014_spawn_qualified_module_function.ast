@@ -1,0 +1,53 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg list
+  bind_dollar
+    name xs
+    list
+      number 5
+      number 6
+      number 7
+      number 8
+  task_spawn
+    bind a
+    call
+      call
+        field len
+          name list
+        name xs
+  task_spawn
+    bind b
+    call
+      call
+        field repeat
+          name str
+        string_rich
+        number 3
+  task_join
+    bind n
+    handle
+      name a
+  task_join
+    bind r
+    handle
+      name b
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        name n
+  expr_stmt
+    call
+      field print
+        name io
+      name r

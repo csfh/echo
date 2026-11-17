@@ -16,6 +16,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use crate::{
     HEAP_MAGIC, KIND_BYTES, KIND_FLOAT, KIND_FN, KIND_LIST, KIND_LOCATOR, KIND_RANGE, KIND_STRING,
@@ -62,8 +64,6 @@ struct ScopeState {
     dead: HandleSet,
     /// Deferred physical frees (event-loop batching).
     deferred: Vec<i64>,
-    /// Monotonic epoch for graph-promote visit marks (header.promotion_epoch).
-    promote_epoch: u32,
 }
 
 struct ScopeFrame {
@@ -134,8 +134,7 @@ fn pending_free(st: &ScopeState, handle: i64) -> bool {
 /// stops at allocations that already have an owner, so it only visits what it
 /// adopts (plus the immediate scalars of those nodes).
 fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize) {
-    let epoch = st.promote_epoch.wrapping_add(1).max(1);
-    st.promote_epoch = epoch;
+    let epoch = next_epoch();
     let mut queue = VecDeque::new();
     if mark_epoch(root, epoch) {
         queue.push_back(root);
@@ -255,8 +254,7 @@ pub extern "C" fn echo_runtime_scope_promote_graph(handle: i64, target_id: i64) 
 /// alone (and not walked past), so the cost follows the nodes that actually move.
 fn promote_owned_graph(st: &mut ScopeState, handle: i64, source_idx: usize, target_idx: usize) {
     // New promotion epoch (never 0 after first promote).
-    let epoch = st.promote_epoch.wrapping_add(1).max(1);
-    st.promote_epoch = epoch;
+    let epoch = next_epoch();
 
     let mut queue = VecDeque::new();
     if mark_epoch(handle, epoch) {
@@ -300,20 +298,31 @@ fn rehome(st: &mut ScopeState, handle: i64, target_idx: usize) {
     }
 }
 
-/// Mark header promotion_epoch; returns true if newly marked for this epoch.
+/// Source of graph-walk epochs, **global**: a walk on one thread can cross handles
+/// that another thread's walk also visits (a task capture reachable from both the
+/// spawner and the worker), so two walks must never share an epoch number.
+static EPOCH: AtomicU32 = AtomicU32::new(0);
+
+/// A fresh epoch for one graph walk (never 0, which means "never visited").
+fn next_epoch() -> u32 {
+    loop {
+        let e = EPOCH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if e != 0 {
+            return e;
+        }
+    }
+}
+
+/// Mark header `promotion_epoch`; returns true if newly marked for this epoch.
+///
+/// The header field is shared between threads, so the mark is one atomic swap.
 fn mark_epoch(handle: i64, epoch: u32) -> bool {
     let Some(h) = (unsafe { header_at(handle) }) else {
         return false;
     };
-    // Safety: live heap header from our allocator.
-    let hdr = h as *mut crate::HeapHeader;
-    unsafe {
-        if (*hdr).promotion_epoch == epoch {
-            return false;
-        }
-        (*hdr).promotion_epoch = epoch;
-    }
-    true
+    // Safety: live heap header; `AtomicU32` has the layout of the `u32` field.
+    let cell = unsafe { AtomicU32::from_ptr(std::ptr::addr_of!((*h).promotion_epoch) as *mut u32) };
+    cell.swap(epoch, Ordering::Relaxed) != epoch
 }
 
 /// Managed children of a heap value (list elems / struct fields that are live heap).
@@ -388,8 +397,7 @@ pub extern "C" fn echo_runtime_scope_disown(handle: i64) {
 /// >= `boundary`) into the caller's innermost frame (`boundary - 1`).
 fn return_to_caller(st: &mut ScopeState, handle: i64, boundary: usize) {
     let caller = boundary - 1;
-    let epoch = st.promote_epoch.wrapping_add(1).max(1);
-    st.promote_epoch = epoch;
+    let epoch = next_epoch();
 
     let mut queue = VecDeque::new();
     if mark_epoch(handle, epoch) {
@@ -492,8 +500,7 @@ pub(crate) fn store_barrier(container: i64, value: i64) {
 /// frame newer than `c_idx` into frame `c_idx`. Stops at allocations owned by
 /// `c_idx` or an older frame, and at foreign ones.
 fn claim_for_container(st: &mut ScopeState, root: i64, c_idx: usize) {
-    let epoch = st.promote_epoch.wrapping_add(1).max(1);
-    st.promote_epoch = epoch;
+    let epoch = next_epoch();
     let mut queue = VecDeque::new();
     if mark_epoch(root, epoch) {
         queue.push_back(root);
@@ -524,6 +531,116 @@ fn mark_epoch_if_handle(st: &ScopeState, child: i64, epoch: u32) -> bool {
     (st.owner.contains_key(&child) || is_managed_handle(child)) && mark_epoch(child, epoch)
 }
 
+/// A value some task holds: how many tasks, and whether its owner already let go.
+struct Pin {
+    count: u32,
+    /// The owning frame released it while pinned; the last unpin frees it.
+    orphan: bool,
+}
+
+/// Handles pinned for the lifetime of the tasks they were passed to.
+///
+/// Global, not per thread: the pin is taken on the spawner's thread and dropped on
+/// the worker's. Lock order: this table first, then the handle registry.
+static PINNED: LazyLock<Mutex<HashMap<i64, Pin, HandleBuild>>> =
+    LazyLock::new(|| Mutex::new(HashMap::default()));
+
+/// Number of pinned handles: lets the common release path skip the table.
+static PINNED_ANY: AtomicUsize = AtomicUsize::new(0);
+
+fn pinned() -> std::sync::MutexGuard<'static, HashMap<i64, Pin, HandleBuild>> {
+    PINNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Mark `handle` orphaned if a task holds it; true means "do not free now".
+fn pinned_orphan(handle: i64) -> bool {
+    if PINNED_ANY.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    match pinned().get_mut(&handle) {
+        Some(pin) => {
+            pin.orphan = true;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Keep `args` and everything reachable from them alive until the task that
+/// received them has finished; returns the pinned handles for [`unpin_task`].
+///
+/// Tasks share their captures by reference and outlive the call that spawned them
+/// (`http.serve` spawns a task per connection and moves on), so the spawner's frame
+/// ending must not free what the task still reads. The whole reachable graph is
+/// pinned, including values older frames own: any of those frames can end first.
+/// A value stored into a pinned container *after* the spawn is not pinned.
+/// The walk uses its own visited set (no header writes) because it runs on the
+/// spawner's thread over values another thread may be walking.
+pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
+    let mut seen: HandleSet = HandleSet::default();
+    let mut queue = VecDeque::new();
+    for &a in args {
+        if crate::is_live_heap(a) && seen.insert(a) {
+            queue.push_back(a);
+        }
+    }
+    let mut order = Vec::new();
+    while let Some(h) = queue.pop_front() {
+        order.push(h);
+        for child in child_candidates(h) {
+            if crate::is_live_heap(child) && seen.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+    if !order.is_empty() {
+        let mut table = pinned();
+        for &h in &order {
+            let fresh = !table.contains_key(&h);
+            table
+                .entry(h)
+                .or_insert(Pin {
+                    count: 0,
+                    orphan: false,
+                })
+                .count += 1;
+            if fresh {
+                PINNED_ANY.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+    order
+}
+
+/// Drop the pins taken by [`pin_for_task`]; a value whose owner already let go of it
+/// is freed by the last pin to go.
+pub(crate) fn unpin_task(pins: &[i64]) {
+    let mut to_free = Vec::new();
+    {
+        let mut table = pinned();
+        for &h in pins {
+            let Some(pin) = table.get_mut(&h) else {
+                continue;
+            };
+            pin.count -= 1;
+            if pin.count == 0 {
+                let orphan = pin.orphan;
+                table.remove(&h);
+                PINNED_ANY.fetch_sub(1, Ordering::AcqRel);
+                if orphan {
+                    to_free.push(h);
+                }
+            }
+        }
+    }
+    // Outside the table lock: freeing takes the handle registry lock.
+    for h in to_free {
+        free_now(h);
+    }
+}
+
 /// Pin `args` and everything reachable from them that this thread does not own as
 /// [`FOREIGN_OWNER`]; returns the pinned handles for [`unpin_foreign`].
 ///
@@ -536,12 +653,12 @@ pub(crate) fn pin_foreign_graphs(args: &[i64]) -> Vec<i64> {
     let mut pinned = Vec::new();
     STATE.with(|c| {
         let mut st = c.borrow_mut();
-        let epoch = st.promote_epoch.wrapping_add(1).max(1);
-        st.promote_epoch = epoch;
+        // A local visited set: this walk crosses the spawner's objects, so it must not
+        // write their headers.
+        let mut seen: HandleSet = HandleSet::default();
         let mut queue = VecDeque::new();
         for &a in args {
-            if a != 0 && !st.owner.contains_key(&a) && is_managed_handle(a) && mark_epoch(a, epoch)
-            {
+            if a != 0 && !st.owner.contains_key(&a) && is_managed_handle(a) && seen.insert(a) {
                 st.owner.insert(a, FOREIGN_OWNER);
                 pinned.push(a);
                 queue.push_back(a);
@@ -549,10 +666,8 @@ pub(crate) fn pin_foreign_graphs(args: &[i64]) -> Vec<i64> {
         }
         while let Some(h) = queue.pop_front() {
             for child in child_candidates(h) {
-                if st.owner.contains_key(&child) {
-                    continue;
-                }
-                if !is_managed_handle(child) || !mark_epoch(child, epoch) {
+                if st.owner.contains_key(&child) || !is_managed_handle(child) || !seen.insert(child)
+                {
                     continue;
                 }
                 st.owner.insert(child, FOREIGN_OWNER);
@@ -682,8 +797,20 @@ fn is_managed_handle(handle: i64) -> bool {
     false
 }
 
-/// Physical free by kind. Safe only after logical release.
+/// Physical free of a logically released handle, unless a task still holds it.
+///
+/// Every free funnels through here. A handle pinned by a running task (see
+/// [`pin_for_task`]) is not freed: it is marked orphaned, and the last
+/// [`unpin_task`] frees it.
 fn physical_free(handle: i64) {
+    if pinned_orphan(handle) {
+        return;
+    }
+    free_now(handle);
+}
+
+/// Physical free by kind. Safe only after logical release.
+fn free_now(handle: i64) {
     if handle == 0 {
         return;
     }
@@ -786,7 +913,6 @@ pub fn test_reset() {
         st.stack.clear();
         st.owner.clear();
         st.dead.clear();
-        st.promote_epoch = 0;
         let def = std::mem::take(&mut st.deferred);
         for h in def {
             physical_free(h);
@@ -1322,6 +1448,114 @@ mod tests {
         echo_runtime_scope_drain_deferred();
         echo_runtime_scope_exit(0);
         test_reset();
+    }
+
+    /// A value handed to a task must stay alive until the task is done, however the
+    /// spawner's frames end: the spawning iteration or function returns while the
+    /// task still reads what it was given.
+    #[test]
+    fn task_pins_keep_values_alive_past_the_spawners_frame() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let child = echo_runtime_list_new();
+        echo_runtime_scope_register(child);
+        let arg = echo_runtime_list_new();
+        echo_runtime_scope_register(arg);
+        unsafe {
+            echo_runtime_list_push(arg, child);
+        }
+        let pins = pin_for_task(&[arg]);
+        assert_eq!(
+            pins.len(),
+            2,
+            "the argument and everything reachable from it"
+        );
+
+        echo_runtime_scope_exit(0); // the spawner's frame ends first
+        assert!(
+            crate::is_live_heap(arg),
+            "pinned argument freed with its frame"
+        );
+        assert!(
+            crate::is_live_heap(child),
+            "pinned child freed with its frame"
+        );
+
+        unpin_task(&pins); // the task finishes
+        assert!(
+            !crate::is_live_heap(arg) && !crate::is_live_heap(child),
+            "orphaned values are freed by the last unpin"
+        );
+        test_reset();
+    }
+
+    /// Two tasks sharing a value: it survives until both are done.
+    #[test]
+    fn task_pins_are_counted() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let shared = echo_runtime_list_new();
+        echo_runtime_scope_register(shared);
+        let first = pin_for_task(&[shared]);
+        let second = pin_for_task(&[shared]);
+        echo_runtime_scope_exit(0);
+        assert!(crate::is_live_heap(shared));
+        unpin_task(&first);
+        assert!(
+            crate::is_live_heap(shared),
+            "still pinned by the second task"
+        );
+        unpin_task(&second);
+        assert!(!crate::is_live_heap(shared));
+        test_reset();
+    }
+
+    /// A value that is released while NOT pinned is freed immediately, as before, and
+    /// an unpinned-while-owned value is not freed by `unpin_task`.
+    #[test]
+    fn unpin_does_not_free_a_value_its_frame_still_owns() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let v = echo_runtime_list_new();
+        echo_runtime_scope_register(v);
+        let pins = pin_for_task(&[v]);
+        unpin_task(&pins); // the task finished first
+        assert!(
+            crate::is_live_heap(v) && test_is_owned(v),
+            "the owner's value must survive an unpin"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(v));
+        test_reset();
+    }
+
+    /// Graph walks on different threads never share an epoch number.
+    #[test]
+    fn epochs_are_unique_across_threads() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| (0..500).map(|_| next_epoch()).collect::<Vec<_>>()))
+            .collect();
+        let mut all: Vec<u32> = handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("thread"))
+            .collect();
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n, "an epoch number was handed out twice");
+        assert!(!all.contains(&0), "0 means never visited");
+    }
+
+    /// The visit mark is one atomic swap: exactly one caller wins per epoch.
+    #[test]
+    fn mark_epoch_marks_once_per_epoch() {
+        let h = echo_runtime_list_new();
+        let e = next_epoch();
+        assert!(mark_epoch(h, e));
+        assert!(!mark_epoch(h, e));
+        assert!(mark_epoch(h, next_epoch()));
+        crate::free_handle::<crate::EchoList>(h);
     }
 
     /// `list_new_empty_lists` allocates the inner lists itself, so it must own them.
