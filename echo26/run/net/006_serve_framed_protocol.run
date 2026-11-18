@@ -1,0 +1,11 @@
+tcp.serve listening on 127.0.0.1:18115
+1:HELLO
+2:WORLD
+3:SPLIT
+bye
+
+1
+halting
+
+server stopped
+handled 7
