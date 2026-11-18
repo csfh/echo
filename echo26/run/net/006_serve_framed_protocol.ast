@@ -1,0 +1,354 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg std
+    seg bytes
+  import
+    seg std
+    seg time
+  import
+    seg std
+    seg list
+  import
+    seg std
+    seg net
+    seg tcp
+  bind_dollar
+    name lines
+    fn
+      param buf
+      bind_tilde
+        name frames
+        list
+      bind_tilde
+        name pos
+        number 0
+      bind_tilde
+        name go
+        bool true
+      loop_while
+        name go
+        bind_dollar
+          name nl
+          call
+            field index_of
+              name bytes
+            name buf
+            bytes_rich
+            name pos
+        if
+          binary Lt
+            name nl
+            number 0
+          bind_tilde
+            name go
+            bool false
+          continue
+        match
+          call
+            field slice
+              name bytes
+            name buf
+            name pos
+            name nl
+          arm_ok line
+            assign
+              target_push
+                name frames
+              name line
+          arm_err e
+            bind_tilde
+              name go
+              bool false
+        bind_tilde
+          name pos
+          binary Add
+            name nl
+            number 1
+      return
+        object
+          field frames
+            name frames
+          field used
+            name pos
+          field error
+            bytes_rich
+  struct box
+    bind_tilde
+      name seen
+  bind_dollar
+    name handle
+    fn
+      param state
+      param line
+      match
+        name state
+        arm_type box
+          assign
+            target_field seen
+              name state
+            binary Add
+              field seen
+                name state
+              number 1
+          if
+            binary Eq
+              name line
+              bytes_rich
+            return
+              call
+                field hang_up
+                  name tcp
+                bytes_rich
+          if
+            binary Eq
+              name line
+              bytes_rich
+            return
+              call
+                field shut_down
+                  name tcp
+                bytes_rich
+          if
+            call
+              field starts_with
+                name bytes
+              name line
+              bytes_rich
+            return
+              call
+                field say
+                  name tcp
+                call
+                  field cat
+                    name bytes
+                  name line
+                  bytes_rich
+          bind_dollar
+            name n
+            call
+              field from_int
+                name str
+              field seen
+                name state
+          bind_dollar
+            name text
+            call
+              field to_upper
+                name str
+              call
+                field from_bytes
+                  name str
+                name line
+          return
+            call
+              field say
+                name tcp
+              call
+                field from_str
+                  name bytes
+                string_rich
+        arm_default
+          return
+            call
+              field say
+                name tcp
+              bytes_rich
+  bind_dollar
+    name server
+    fn
+      param addr
+      param state
+      match
+        call
+          field serve
+            name tcp
+          name addr
+          name state
+          name lines
+          name handle
+        arm_ok done
+          return
+        arm_err e
+          expr_stmt
+            call
+              field print
+                name io
+              name e
+      return
+  bind_dollar
+    name connect_retry
+    fn
+      param addr
+      bind_tilde
+        name tries
+        number 0
+      loop_while
+        binary Lt
+          name tries
+          number 200
+        bind_dollar
+          name c
+          call
+            field connect
+              name tcp
+            name addr
+        if
+          binary NotEq
+            field handle
+              name c
+            number 0
+          return
+            name c
+        expr_stmt
+          call
+            field sleep_ms
+              name time
+            number 10
+        bind_tilde
+          name tries
+          binary Add
+            name tries
+            number 1
+      return
+        call
+          field connect
+            name tcp
+          name addr
+  bind_dollar
+    name addr
+    string_rich
+  bind_dollar
+    name state
+    struct_lit box
+      field seen
+        number 0
+  task_spawn
+    bind srv
+    call
+      call
+        name server
+        name addr
+        name state
+  bind_dollar
+    name c1
+    call
+      name connect_retry
+      name addr
+  expr_stmt
+    call
+      field write
+        name tcp
+      name c1
+      bytes_rich
+  expr_stmt
+    call
+      field sleep_ms
+        name time
+      number 60
+  expr_stmt
+    call
+      field write
+        name tcp
+      name c1
+      bytes_rich
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_bytes
+          name str
+        call
+          field read_all
+            name tcp
+          name c1
+          number 4096
+  expr_stmt
+    call
+      field close
+        name tcp
+      name c1
+  bind_dollar
+    name c2
+    call
+      name connect_retry
+      name addr
+  expr_stmt
+    call
+      field write
+        name tcp
+      name c2
+      bytes_rich
+  bind_dollar
+    name got
+    call
+      field read_all
+        name tcp
+      name c2
+      number 4096
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        binary Eq
+          name got
+          bytes_rich
+  expr_stmt
+    call
+      field close
+        name tcp
+      name c2
+  bind_dollar
+    name c3
+    call
+      name connect_retry
+      name addr
+  expr_stmt
+    call
+      field write
+        name tcp
+      name c3
+      bytes_rich
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_bytes
+          name str
+        call
+          field read_all
+            name tcp
+          name c3
+          number 4096
+  expr_stmt
+    call
+      field close
+        name tcp
+      name c3
+  task_join
+    handle
+      name srv
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  bind_dollar
+    name total
+    field seen
+      name state
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich

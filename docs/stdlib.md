@@ -328,6 +328,15 @@ Method type after monomorphic named return / method-return-other-struct is **don
 call site are typed for method resolve (MIR call-site flow). Free shims
 (`tcp.read(c, n)`) remain optional convenience, not required for typing.
 
+**Serving a protocol.** `tcp.serve(addr, state, parse, handle)` owns the listener, the accept loop,
+buffering, one `write` per read and the unconsumed remainder; the protocol is two functions:
+`parse(buf)` returns a struct with `frames` (a list), `used` (bytes taken) and `error` (bytes: `""`
+or a final reply before closing), and `handle(state, frame)` returns a `tcp.reply` built with
+`tcp.say(out)`, `tcp.hang_up(out)` (close this connection) or `tcp.shut_down(out)` (also stop).
+`buf` and replies are **bytes** (binary-safe). Connections are served one at a time. `state` reaches
+`handle` through a function value, so refine it once with a type arm (`| state { % T { … } }`).
+e26 `run/net/006`; used by `mentat`.
+
 **Reading a stream.** `read(c, n)` returns whatever has arrived: at most `n` bytes,
 and any prefix of what the peer sent (an empty result is EOF or a failed read, never
 "nothing yet", since it blocks). A message that ends when the peer closes (an HTTP

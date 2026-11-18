@@ -39,7 +39,7 @@ There is **no** parent/child module hierarchy for tools or identity.
 | **Absolute FS imports** | **Out of v0** (relative + host/URL + std/runtime only). |
 | **Import cycles** | **Hard error** when detected (`res-import-cycle`). |
 | **Project vendoring** | **No.** Packages only under user `$XO_HOME`. Project `.xo/cache/` is IR only. |
-| **Cross-file visibility inside a folder module** | **Exports only** for other modules (`module.name`). Same-folder files do **not** share a private scope in v0 (each file’s locals stay file-local). Struct `%`/`@` merge remains **graph-wide** by name. |
+| **Cross-file visibility inside a folder module** | **Exports only** for other modules (`module.name`). Same-folder files do **not** share a private scope in v0 (each file’s locals stay file-local). Struct `%`/`@` merge remains **graph-wide** by name. **Known gap:** a file in a folder module cannot call a *function* exported by a sibling file (`/ ./sibling` then `sibling.f(…)` is `sem-module-export`); only the shared struct types are usable across siblings, so std keeps related free functions in one file (`std/net/tcp/socket.echo` holds `serve`). |
 
 ## Pipeline
 

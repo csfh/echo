@@ -1,0 +1,115 @@
+; tcp.serve with a toy line protocol: frames are lines ending in "\n"; the handler upper-cases a
+; line, "echo..." returns the line's bytes untouched, "bye" closes the connection and "halt"
+; stops the server.
+/ std/io
+/ std/str
+/ std/bytes
+/ std/time
+/ std/list
+/ std/net/tcp
+
+; parse(buf) -> frames (each a line as bytes, without the "\n"), used, error
+$ lines = (buf) {
+    ~ frames = []
+    ~ pos = 0
+    ~ go = |
+    * go {
+        $ nl = bytes.index_of(buf, b"\n", pos)
+        ? nl < 0 {
+            ~ go = _
+            >
+        }
+        | bytes.slice(buf, pos, nl) {
+            $ line {
+                ~ frames[] = line
+            }
+            ! e {
+                ~ go = _
+            }
+        }
+        ~ pos = nl + 1
+    }
+    ^ { frames: frames, used: pos, error: b"" }
+}
+
+; the state is a plain counter box shared by every call
+% box {
+    ~ seen
+}
+
+$ handle = (state, line) {
+    | state {
+        % box {
+            ~ state.seen = state.seen + 1
+            ? line == b"bye" {
+                ^ tcp.hang_up(b"bye\n")
+            }
+            ? line == b"halt" {
+                ^ tcp.shut_down(b"halting\n")
+            }
+            ? bytes.starts_with(line, b"echo") {
+                ^ tcp.say(bytes.cat(line, b"\n"))
+            }
+            $ n = str.from_int(state.seen)
+            $ text = str.to_upper(str.from_bytes(line))
+            ^ tcp.say(bytes.from_str("{n}:{text}\n"))
+        }
+        : {
+            ^ tcp.say(b"no state\n")
+        }
+    }
+}
+
+$ server = (addr, state) {
+    | tcp.serve(addr, state, lines, handle) {
+        $ done {
+            ^
+        }
+        ! e {
+            io.print(e)
+        }
+    }
+    ^
+}
+
+$ connect_retry = (addr) {
+    ~ tries = 0
+    * tries < 200 {
+        $ c = tcp.connect(addr)
+        ? c.handle != 0 {
+            ^ c
+        }
+        time.sleep_ms(10)
+        ~ tries = tries + 1
+    }
+    ^ tcp.connect(addr)
+}
+
+$ addr = "127.0.0.1:18115"
+$ state = box { seen: 0 }
++ srv = server(addr, state)
+
+; 1. two frames in one write, a third split across writes, then the client asks to close
+$ c1 = connect_retry(addr)
+tcp.write(c1, b"hello\nworld\nsp")
+time.sleep_ms(60)
+tcp.write(c1, b"lit\nbye\n")
+io.print(str.from_bytes(tcp.read_all(c1, 4096)))
+tcp.close(c1)
+
+; 2. binary bytes inside a frame (0xff, NUL, CR) come back untouched
+$ c2 = connect_retry(addr)
+tcp.write(c2, b"echo\xff\x00\rb\nbye\n")
+$ got = tcp.read_all(c2, 4096)
+io.print(str.from_int(got == b"echo\xff\x00\rb\nbye\n"))
+tcp.close(c2)
+
+; 3. stop the server
+$ c3 = connect_retry(addr)
+tcp.write(c3, b"halt\n")
+io.print(str.from_bytes(tcp.read_all(c3, 4096)))
+tcp.close(c3)
+- srv
+io.print("server stopped")
+$ total = state.seen
+io.print("handled {total}")

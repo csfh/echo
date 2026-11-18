@@ -3,6 +3,8 @@
 ; Reifies opaque handles into % listener / % conn — pass those structs by ref.
 
 / runtime
+/ std/io
+/ std/bytes
 / ./conn
 / ./listener
 
@@ -78,4 +80,128 @@ $ close = (x) {
     ^
 }
 
-\ listen, connect, accept, read, read_all, write, close
+; ---- serve: a framed-protocol server ----------------------------------------------
+;
+; tcp.serve — a framed-protocol server over TCP.
+;
+;   serve(addr, state, parse, handle) -> result
+;
+; The protocol is two functions the caller supplies; serve owns everything else (the listener,
+; the accept loop, reading, buffering, one write per read, the unconsumed remainder, closing):
+;
+;   parse(buf)         -> any struct with the fields
+;                           frames   list of complete frames found in `buf` (any value each)
+;                           used     bytes of `buf` they took (the rest stays buffered)
+;                           error    bytes: "" or a final reply to send before closing
+;   handle(state, frame) -> tcp.reply — what to write back and whether to close / stop
+;
+; `buf` and every reply are BYTES, so the protocol is binary-safe. Build a reply with `say`,
+; `hang_up` (close this connection after writing) or `shut_down` (also stop the server).
+; `state` is passed to every `handle` call untouched. It reaches `handle` through a function
+; value, so `handle` has no static type for it: refine it once at the top (`| state { % T { … } }`).
+;
+; Connections are served one at a time on the calling thread: tasks run on worker threads and
+; std has no lock, so state shared between connections would be a data race. Concurrency belongs
+; here, behind this function, when the language has a primitive for it.
+;
+; Returns `! "cannot listen on <addr>"` if the listener cannot start, and `^ 0` after a handler
+; returns `shut_down`.
+; What `handle` returns.
+% reply {
+    $ out
+    $ hangup
+    $ halt
+}
+
+; Write `out`, keep the connection open.
+$ say = (out) {
+    ^ reply { out: out, hangup: _, halt: _ }
+}
+
+; Write `out`, then close this connection.
+$ hang_up = (out) {
+    ^ reply { out: out, hangup: |, halt: _ }
+}
+
+; Write `out`, close this connection, and stop serving.
+$ shut_down = (out) {
+    ^ reply { out: out, hangup: |, halt: | }
+}
+
+; A client that never completes a frame must not grow the buffer without bound.
+$ max_pending = () {
+    ^ 1073741824
+}
+
+; Serve one connection until the client closes, a handler or the parser says to close, or the
+; buffer limit is hit. Returns 1 if the server should stop, else 0.
+$ serve_conn = (c, state, parse, handle) {
+    ~ pending = b""
+    ~ open = |
+    ~ halting = _
+    * open {
+        $ chunk = read(c, 65536)
+        ? bytes.len(chunk) == 0 {
+            <
+        }
+        ~ pending = bytes.cat(pending, chunk)
+        $ batch = parse(pending)
+        ~ out = b""
+        * frame : batch.frames {
+            ? open {
+                $ r = handle(state, frame)
+                ~ out = bytes.cat(out, r.out)
+                ? r.hangup {
+                    ~ open = _
+                }
+                ? r.halt {
+                    ~ halting = |
+                }
+            }
+        }
+        ? bytes.len(batch.error) > 0 {
+            ~ out = bytes.cat(out, batch.error)
+            ~ open = _
+        }
+        ? bytes.len(out) > 0 {
+            write(c, out)
+        }
+        | bytes.slice(pending, batch.used, bytes.len(pending)) {
+            $ rest {
+                ~ pending = rest
+            }
+            ! e {
+                ~ open = _
+            }
+        }
+        ? bytes.len(pending) > max_pending() {
+            ~ open = _
+        }
+    }
+    close(c)
+    ? halting {
+        ^ 1
+    }
+    ^ 0
+}
+
+$ serve = (addr, state, parse, handle) {
+    $ lis = listen(addr)
+    ? lis.handle == 0 {
+        ! "cannot listen on {addr}"
+    }
+    io.log("tcp.serve listening on {addr}")
+    ~ go = |
+    * go {
+        $ c = accept(lis)
+        ? c.handle != 0 {
+            ? serve_conn(c, state, parse, handle) == 1 {
+                ~ go = _
+            }
+        }
+    }
+    close(lis)
+    ^ 0
+}
+
+\ listen, connect, accept, read, read_all, write, close, serve, reply, say, hang_up, shut_down
