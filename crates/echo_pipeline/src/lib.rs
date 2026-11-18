@@ -741,6 +741,84 @@ $ run = (f) {
         let _ = fs::remove_dir_all(root);
     }
 
+    /// A `% T { ... }` arm types its scrutinee, so a call from the arm passes a T and types the
+    /// callee's parameter: the method calls inside the callee become direct calls. Without the
+    /// arm the parameter has no static type, and the unknown-receiver fallback (which names
+    /// "not a method of this value") is emitted instead.
+    #[test]
+    fn type_arm_types_the_callee_parameter() {
+        let compile = |src: &str| {
+            let (root, path) = temp_echo(src);
+            let comp = compile_to_llvm(
+                &path,
+                &AnalyzeOptions {
+                    use_cache: false,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                comp.diagnostics.error_count() == 0,
+                "{:?}",
+                comp.diagnostics.items()
+            );
+            let _ = fs::remove_dir_all(root);
+            comp.ir
+        };
+        let shared = "\
+% counter {
+    ~ n
+
+    $ bump = () {
+        ~ .n = .n + 1
+        ^ .
+    }
+}
+$ bump_it = (c) {
+    c.bump()
+    ^ 0
+}
+";
+        let refined = compile(&format!(
+            "{shared}\
+$ handle = (state) {{
+    | state {{
+        % counter {{
+            ^ bump_it(state)
+        }}
+        : {{
+            ^ 1
+        }}
+    }}
+}}
+$ call = (state, f) {{
+    ^ f(state)
+}}
+$ box = counter {{ n: 1 }}
+^ call(box, handle)
+"
+        ));
+        assert!(
+            !refined.contains("not a method of this value"),
+            "the arm should type bump_it's parameter:\n{refined}"
+        );
+        let unrefined = compile(&format!(
+            "{shared}\
+$ handle = (state) {{
+    ^ bump_it(state)
+}}
+$ call = (state, f) {{
+    ^ f(state)
+}}
+$ box = counter {{ n: 1 }}
+^ call(box, handle)
+"
+        ));
+        assert!(
+            unrefined.contains("not a method of this value"),
+            "control: without the arm the parameter is untyped:\n{unrefined}"
+        );
+    }
+
     #[test]
     fn analysis_product_retains_ast_and_hir_spans() {
         let (root, path) = temp_echo("$ n = 7\n^ n\n");

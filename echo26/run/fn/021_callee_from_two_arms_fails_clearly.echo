@@ -1,0 +1,49 @@
+; One callee reached from two type arms with DIFFERENT struct types: its parameter has no single
+; static type, so the method call in it cannot be resolved. It must stop with a message, never
+; dispatch to one of the types' methods for the other's value.
+/ std/io
+
+% circle {
+    ~ r
+
+    $ name = () {
+        ^ "circle"
+    }
+}
+
+% rect {
+    ~ w
+
+    $ name = () {
+        ^ "rect"
+    }
+}
+
+; one callee, called from two arms with different struct types
+$ describe = (x) {
+    ^ x.name()
+}
+
+$ pick = (v) {
+    | v {
+        % circle {
+            ^ describe(v)
+        }
+        % rect {
+            ^ describe(v)
+        }
+        : {
+            ^ "other"
+        }
+    }
+}
+
+$ call = (v, f) {
+    ^ f(v)
+}
+
+$ a = circle { r: 1 }
+$ b = rect { w: 2 }
+io.print("start")
+io.print(call(a, pick))
+io.print(call(b, pick))

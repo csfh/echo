@@ -1,0 +1,118 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct counter
+    bind_tilde
+      name n
+    bind_dollar
+      name bump
+      fn
+        assign
+          target_field n
+            receiver
+          binary Add
+            field n
+              receiver
+            number 1
+        return
+          receiver
+    bind_dollar
+      name value
+      fn
+        return
+          field n
+            receiver
+  struct other
+    bind_tilde
+      name label
+  bind_dollar
+    name bump_twice
+    fn
+      param c
+      expr_stmt
+        call
+          field bump
+            name c
+      expr_stmt
+        call
+          field bump
+            name c
+      return
+        call
+          field value
+            name c
+  bind_dollar
+    name handle
+    fn
+      param state
+      param extra
+      match
+        name state
+        arm_type counter
+          return
+            binary Add
+              call
+                name bump_twice
+                name state
+              name extra
+        arm_type other
+          return
+            binary Sub
+              number 0
+              number 1
+        arm_default
+          return
+            binary Sub
+              number 0
+              number 2
+  bind_dollar
+    name call
+    fn
+      param state
+      param f
+      param extra
+      return
+        call
+          name f
+          name state
+          name extra
+  bind_dollar
+    name box
+    struct_lit counter
+      field n
+        number 40
+  bind_dollar
+    name thing
+    struct_lit other
+      field label
+        string_rich
+  bind_dollar
+    name r1
+    call
+      name call
+      name box
+      name handle
+      number 0
+  bind_dollar
+    name r2
+    call
+      name call
+      name thing
+      name handle
+      number 0
+  bind_dollar
+    name r3
+    call
+      name call
+      name box
+      name handle
+      number 100
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich

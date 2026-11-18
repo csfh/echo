@@ -1,0 +1,54 @@
+; Inside a `% T { ... }` arm the scrutinee has type T, so a call from the arm passes a T and types
+; the callee's parameter. Reached only through a function value, the callee has no other call
+; site. (It used to work only when a top-level variable happened to share the parameter's name.)
+/ std/io
+/ std/str
+
+% counter {
+    ~ n
+
+    $ bump = () {
+        ~ .n = .n + 1
+        ^ .
+    }
+
+    $ value = () {
+        ^ .n
+    }
+}
+
+% other {
+    ~ label
+}
+
+; `c` is a parameter name that no top-level variable shares
+$ bump_twice = (c) {
+    c.bump()
+    c.bump()
+    ^ c.value()
+}
+
+$ handle = (state, extra) {
+    | state {
+        % counter {
+            ^ bump_twice(state) + extra
+        }
+        % other {
+            ^ 0 - 1
+        }
+        : {
+            ^ 0 - 2
+        }
+    }
+}
+
+$ call = (state, f, extra) {
+    ^ f(state, extra)
+}
+
+$ box = counter { n: 40 }
+$ thing = other { label: "x" }
+$ r1 = call(box, handle, 0)
+$ r2 = call(thing, handle, 0)
+$ r3 = call(box, handle, 100)
+io.print("{r1} {r2} {r3}")
