@@ -159,6 +159,14 @@ shape or lowering meaning changes ([`incremental.md`](incremental.md)).
 
 ### Receiver type, return types, and what a method call may fall back to
 
+> **Known bug (silent wrong dispatch).** A free function's parameter type is inferred from its
+> call sites, but the local type environment is keyed by **variable name** and leaks across
+> functions: a top-level `$ c = counter { … }` types a parameter that is also named `c`, even in a
+> function that is called with a different struct (`read(o)` with an `other` then calls
+> `counter.value` on it and returns a wrong value). Rename the top-level variable and the same
+> program stops with "not a method of this value". Pre-existing; not yet fixed. A callee reached
+> from type arms with different struct types is left untyped and fails clearly (e26 `fn/021`).
+
 A method is resolved from the receiver's `%` type. A function's returned struct
 type (`HirBody::returns_structs`) is inferred from its `^` values: a struct
 literal, a call to a function with a known struct type (**including an imported

@@ -1287,12 +1287,32 @@ fn seed_local_struct_flow(
                     seed_local_struct_flow(b, methods, fields, field_types, type_env);
                 }
             }
-            HirStmt::Match { arms, .. } => {
+            HirStmt::Match {
+                scrutinee, arms, ..
+            } => {
                 for arm in arms {
                     match arm {
+                        HirMatchArm::Type { name, body } => {
+                            // The scrutinee name has type `name` inside this arm only.
+                            let key = match &scrutinee.kind {
+                                HirExprKind::Name(n) => Some(n.clone()),
+                                _ => None,
+                            };
+                            let prev = key.as_ref().map(|n| type_env.insert(n.clone(), name.clone()));
+                            seed_local_struct_flow(body, methods, fields, field_types, type_env);
+                            if let (Some(n), Some(prev)) = (key, prev) {
+                                match prev {
+                                    Some(p) => {
+                                        type_env.insert(n, p);
+                                    }
+                                    None => {
+                                        type_env.remove(&n);
+                                    }
+                                }
+                            }
+                        }
                         HirMatchArm::Values { body, .. }
                         | HirMatchArm::Default { body }
-                        | HirMatchArm::Type { body, .. }
                         | HirMatchArm::Ok { body, .. }
                         | HirMatchArm::Err { body, .. } => {
                             seed_local_struct_flow(body, methods, fields, field_types, type_env);
@@ -1306,6 +1326,21 @@ fn seed_local_struct_flow(
             _ => {}
         }
     }
+}
+
+/// `env` with the scrutinee name typed as the arm's struct, or `None` when the scrutinee is not a
+/// plain name (then the arm refines nothing).
+fn refined_env(
+    env: &HashMap<String, String>,
+    scrutinee: &HirExpr,
+    arm_type: &str,
+) -> Option<HashMap<String, String>> {
+    let HirExprKind::Name(n) = &scrutinee.kind else {
+        return None;
+    };
+    let mut refined = env.clone();
+    refined.insert(n.clone(), arm_type.to_string());
+    Some(refined)
 }
 
 fn collect_calls_in_stmts(
@@ -1437,9 +1472,22 @@ fn collect_calls_in_stmts(
                 );
                 for arm in arms {
                     match arm {
+                        // Inside `% T { … }` the scrutinee name has type T, so a call from the
+                        // arm passes a T (this is what types a callee's parameter).
+                        HirMatchArm::Type { name, body } => {
+                            let refined = refined_env(type_env, scrutinee, name);
+                            collect_calls_in_stmts(
+                                body,
+                                module_path,
+                                refined.as_ref().unwrap_or(type_env),
+                                methods,
+                                resolve_callee,
+                                candidates,
+                                record_call,
+                            );
+                        }
                         HirMatchArm::Values { body, .. }
                         | HirMatchArm::Default { body }
-                        | HirMatchArm::Type { body, .. }
                         | HirMatchArm::Ok { body, .. }
                         | HirMatchArm::Err { body, .. } => {
                             collect_calls_in_stmts(

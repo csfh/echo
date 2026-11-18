@@ -639,7 +639,7 @@ $ shape = (k) {
 |------|---------|
 | Single type | Call result has that struct type (methods/fields flow as today) |
 | Multiple types (**union**) | Call result is **not** monomorphic — no method call on the raw result until refined |
-| Refine | `\| x { % circle { … } % rect { … } }` — inside a `% T` arm, `x` is typed as `T` for field/method flow |
+| Refine | `\| x { % circle { … } % rect { … } }` — inside a `% T` arm, `x` is typed as `T` for field/method flow, **including a call from the arm**: the callee's parameter is typed `T` (this is how a function reached only through a function value, such as a `tcp.serve` handler, gets a typed state; e26 `fn/020`) |
 | Runtime | Named lits still set type tags; `% T` match uses `struct_type_is` |
 | Exhaustiveness | Default `: { }` allowed; static exhaustiveness of all union members is **not** required in v0 |
 

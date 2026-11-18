@@ -1,0 +1,87 @@
+file
+  import
+    seg std
+    seg io
+  struct circle
+    bind_tilde
+      name r
+    bind_dollar
+      name name
+      fn
+        return
+          string_rich
+  struct rect
+    bind_tilde
+      name w
+    bind_dollar
+      name name
+      fn
+        return
+          string_rich
+  bind_dollar
+    name describe
+    fn
+      param x
+      return
+        call
+          field name
+            name x
+  bind_dollar
+    name pick
+    fn
+      param v
+      match
+        name v
+        arm_type circle
+          return
+            call
+              name describe
+              name v
+        arm_type rect
+          return
+            call
+              name describe
+              name v
+        arm_default
+          return
+            string_rich
+  bind_dollar
+    name call
+    fn
+      param v
+      param f
+      return
+        call
+          name f
+          name v
+  bind_dollar
+    name a
+    struct_lit circle
+      field r
+        number 1
+  bind_dollar
+    name b
+    struct_lit rect
+      field w
+        number 2
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        name call
+        name a
+        name pick
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        name call
+        name b
+        name pick
