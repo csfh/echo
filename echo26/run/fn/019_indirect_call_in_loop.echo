@@ -1,0 +1,65 @@
+; A loop-carried variable updated after a call through a function value. An indirect call splits
+; the block (null check, call, join); the loop's phi edges must name the block that branches back,
+; not the block the iteration began in (used to fail LLVM verification: "PHI node entries do not
+; match predecessors").
+/ std/io
+/ std/str
+
+$ inc = (n) {
+    ^ n + 1
+}
+
+; the call result used in the update itself
+$ sum_direct = (f) {
+    ~ total = 0
+    ~ i = 0
+    * i < 4 {
+        ~ total = total + f(i)
+        ~ i = i + 1
+    }
+    ^ total
+}
+
+; the result bound first, then used
+$ sum_bound = (f) {
+    ~ total = 0
+    ~ i = 0
+    * i < 4 {
+        $ r = f(i)
+        ~ total = total + r
+        ~ i = i + 1
+    }
+    ^ total
+}
+
+; inside a conditional, with break and continue
+$ sum_branchy = (f) {
+    ~ total = 0
+    ~ i = 0
+    * i < 10 {
+        ~ i = i + 1
+        ? i % 2 == 0 {
+            >
+        }
+        ? i > 7 {
+            <
+        }
+        $ r = f(i)
+        ~ total = total + r
+    }
+    ^ total
+}
+
+; for-in over a list of function values
+$ run_all = (fs, x) {
+    ~ acc = x
+    * f : fs {
+        ~ acc = f(acc)
+    }
+    ^ acc
+}
+
+io.print(str.from_int(sum_direct(inc)))
+io.print(str.from_int(sum_bound(inc)))
+io.print(str.from_int(sum_branchy(inc)))
+io.print(str.from_int(run_all([inc, inc, inc], 10)))

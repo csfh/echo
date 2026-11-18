@@ -1,0 +1,178 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name inc
+    fn
+      param n
+      return
+        binary Add
+          name n
+          number 1
+  bind_dollar
+    name sum_direct
+    fn
+      param f
+      bind_tilde
+        name total
+        number 0
+      bind_tilde
+        name i
+        number 0
+      loop_while
+        binary Lt
+          name i
+          number 4
+        bind_tilde
+          name total
+          binary Add
+            name total
+            call
+              name f
+              name i
+        bind_tilde
+          name i
+          binary Add
+            name i
+            number 1
+      return
+        name total
+  bind_dollar
+    name sum_bound
+    fn
+      param f
+      bind_tilde
+        name total
+        number 0
+      bind_tilde
+        name i
+        number 0
+      loop_while
+        binary Lt
+          name i
+          number 4
+        bind_dollar
+          name r
+          call
+            name f
+            name i
+        bind_tilde
+          name total
+          binary Add
+            name total
+            name r
+        bind_tilde
+          name i
+          binary Add
+            name i
+            number 1
+      return
+        name total
+  bind_dollar
+    name sum_branchy
+    fn
+      param f
+      bind_tilde
+        name total
+        number 0
+      bind_tilde
+        name i
+        number 0
+      loop_while
+        binary Lt
+          name i
+          number 10
+        bind_tilde
+          name i
+          binary Add
+            name i
+            number 1
+        if
+          binary Eq
+            binary Rem
+              name i
+              number 2
+            number 0
+          continue
+        if
+          binary Gt
+            name i
+            number 7
+          break
+        bind_dollar
+          name r
+          call
+            name f
+            name i
+        bind_tilde
+          name total
+          binary Add
+            name total
+            name r
+      return
+        name total
+  bind_dollar
+    name run_all
+    fn
+      param fs
+      param x
+      bind_tilde
+        name acc
+        name x
+      loop_for f
+        name fs
+        bind_tilde
+          name acc
+          call
+            name f
+            name acc
+      return
+        name acc
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name sum_direct
+          name inc
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name sum_bound
+          name inc
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name sum_branchy
+          name inc
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name run_all
+          list
+            name inc
+            name inc
+            name inc
+          number 10
