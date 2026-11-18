@@ -1,0 +1,77 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name checked
+    fn
+      param n
+      if
+        binary Lt
+          name n
+          number 0
+        error_return
+          string_rich
+      return
+        name n
+  bind_dollar
+    name twice
+    fn
+      param n
+      return
+        binary Mul
+          name n
+          number 2
+  bind_dollar
+    name g
+    name checked
+  match
+    call
+      name g
+      binary Sub
+        number 0
+        number 1
+    arm_ok v
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
+    arm_err e
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
+  match
+    call
+      name g
+      number 7
+    arm_ok v
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
+    arm_err e
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
+  bind_dollar
+    name h
+    name twice
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name h
+          number 21

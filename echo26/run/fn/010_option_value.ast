@@ -8,6 +8,13 @@ file
   bind_dollar
     name maybe
     fn
+      param n
+      if
+        binary Gt
+          name n
+          number 0
+        return
+          name n
       return
   bind_dollar
     name f
@@ -15,15 +22,29 @@ file
   match
     call
       name f
+      number 0
     arm_ok v
       expr_stmt
         call
           field print
             name io
-          call
-            field from_int
-              name str
-            name v
+          string_rich
+    arm_default
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
+  match
+    call
+      name f
+      number 5
+    arm_ok v
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
     arm_default
       expr_stmt
         call

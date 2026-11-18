@@ -1,0 +1,21 @@
+; A function whose body is only a bare ^ is plain-shaped (an option needs a valued ^ and a bare ^).
+; Matching its call as an option through a function value used to read the option tag from a stale
+; register (it printed 0 or none depending on what ran before); now it stops with a message.
+/ std/io
+/ std/str
+
+$ nothing = () {
+    ^
+}
+
+io.print("start")
+$ f = nothing
+| f() {
+    $ v {
+        io.print(str.from_int(v))
+    }
+    : {
+        io.print("none")
+    }
+}
+io.print("unreachable")

@@ -1,14 +1,26 @@
+; An option-shaped function (a valued ^ and a bare ^) held as a value and matched: some and none.
 / std/io
 / std/str
 
-$ maybe = () {
+$ maybe = (n) {
+    ? n > 0 {
+        ^ n
+    }
     ^
 }
 
 $ f = maybe
-| f() {
+| f(0) {
     $ v {
-        io.print(str.from_int(v))
+        io.print("some {v}")
+    }
+    : {
+        io.print("none")
+    }
+}
+| f(5) {
+    $ v {
+        io.print("some {v}")
     }
     : {
         io.print("none")

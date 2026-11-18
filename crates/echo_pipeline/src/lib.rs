@@ -638,6 +638,71 @@ io.print(1)
         let _ = path;
     }
 
+    /// A function value matched as an option/result is called through an i128 (payload, tag)
+    /// return, which only a result/option-shaped callee produces. The call checks the callee's
+    /// runtime shape first, so a plain-shaped callee stops with a message instead of the tag being
+    /// read from a stale register. A call that is not matched needs no such check.
+    #[test]
+    fn matched_function_value_checks_the_callee_shape() {
+        let compile = |src: &str| {
+            let (root, path) = temp_echo(src);
+            let comp = compile_to_llvm(
+                &path,
+                &AnalyzeOptions {
+                    use_cache: false,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                comp.diagnostics.error_count() == 0,
+                "{:?}",
+                comp.diagnostics.items()
+            );
+            let _ = fs::remove_dir_all(root);
+            comp.ir
+        };
+        let matched = compile(
+            "\
+$ maybe = (n) {
+    ? n > 0 {
+        ^ n
+    }
+    ^
+}
+$ f = maybe
+~ out = 0
+| f(1) {
+    $ v {
+        ~ out = v
+    }
+    : {
+        ~ out = 0 - 1
+    }
+}
+^ out
+",
+        );
+        assert!(matched.contains("call i128"), "tagged call:\n{matched}");
+        assert!(matched.contains("fn.plain"), "shape check missing:\n{matched}");
+        assert!(
+            matched.contains("returns a plain value"),
+            "abort message missing:\n{matched}"
+        );
+        let unmatched = compile(
+            "\
+$ twice = (n) {
+    ^ n * 2
+}
+$ f = twice
+^ f(21)
+",
+        );
+        assert!(
+            !unmatched.contains("fn.plain"),
+            "an unmatched call needs no shape check:\n{unmatched}"
+        );
+    }
+
     #[test]
     fn analysis_product_retains_ast_and_hir_spans() {
         let (root, path) = temp_echo("$ n = 7\n^ n\n");
