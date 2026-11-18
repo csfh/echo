@@ -2243,6 +2243,10 @@ fn emit_function_cfg<'ctx>(
     // Emit in reverse postorder so defs in predecessors exist before uses
     // (needed for MatchPayload / straight SSA values across edges).
     let order = reverse_postorder(cfg);
+    // A MIR block can expand into several LLVM blocks (an indirect call splits into
+    // fn.null / fn.call / fn.join). A successor's phi edge must name the block that BRANCHES to
+    // it, the last one, not the MIR block's first LLVM block; remember that block per MIR block.
+    let mut exit_bbs: HashMap<_, inkwell::basic_block::BasicBlock<'ctx>> = HashMap::new();
     for &bid in &order {
         let b = cfg.block(bid);
         let bb = llvm_bbs[&b.id.0];
@@ -2448,6 +2452,9 @@ fn emit_function_cfg<'ctx>(
             .and_then(|bb| bb.get_terminator())
             .is_some()
         {
+            if let Some(last) = cx.builder.get_insert_block() {
+                exit_bbs.insert(b.id.0, last);
+            }
             continue;
         }
 
@@ -2456,6 +2463,9 @@ fn emit_function_cfg<'ctx>(
             debug::set_line_col(context, builder, dibuilder, function, line, col);
         }
         emit_terminator_cfg(&mut cx, cfg, &b.term, &llvm_bbs, mir_fn.ret);
+        if let Some(last) = cx.builder.get_insert_block() {
+            exit_bbs.insert(b.id.0, last);
+        }
     }
 
     // Fill φ incomings
@@ -2468,7 +2478,7 @@ fn emit_function_cfg<'ctx>(
                     };
                     let dest_rep = mir_fn.reprs.get(name).copied().unwrap_or(MirRepr::Boxed);
                     for (pred, in_name) in incomings {
-                        let pred_bb = llvm_bbs[&pred.0];
+                        let pred_bb = exit_bbs.get(&pred.0).copied().unwrap_or(llvm_bbs[&pred.0]);
                         let val =
                             cx.values.get(in_name).copied().unwrap_or_else(|| {
                                 default_value(&cx, dest_rep).as_basic_value_enum()

@@ -703,6 +703,44 @@ $ f = twice
         );
     }
 
+    /// An indirect call splits its MIR block into several LLVM blocks (null check, call, join).
+    /// A loop-carried variable updated after one must get its phi edge from the block that
+    /// branches back, or LLVM rejects the module ("PHI node entries do not match predecessors").
+    #[test]
+    fn indirect_call_in_a_loop_emits_valid_ir() {
+        let (root, path) = temp_echo(
+            "\
+$ inc = (n) {
+    ^ n + 1
+}
+$ run = (f) {
+    ~ total = 0
+    ~ i = 0
+    * i < 3 {
+        ~ total = total + f(i)
+        ~ i = i + 1
+    }
+    ^ total
+}
+^ run(inc)
+",
+        );
+        let comp = compile_to_llvm(
+            &path,
+            &AnalyzeOptions {
+                use_cache: false,
+                ..Default::default()
+            },
+        );
+        assert!(
+            comp.diagnostics.error_count() == 0,
+            "{:?}",
+            comp.diagnostics.items()
+        );
+        assert!(comp.ir.contains("fn.join"), "expected an indirect call:\n{}", comp.ir);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn analysis_product_retains_ast_and_hir_spans() {
         let (root, path) = temp_echo("$ n = 7\n^ n\n");
