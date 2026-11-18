@@ -674,7 +674,11 @@ $ f = (x) {
   - Valued `^` + `!` → result of those payloads.  
   - Bare `^` + valued `^` + `!` → result whose ok side is option-shaped.  
 - **If no `!`**, but bare `^` + valued `^`: **option-shaped** (not result).  
-- **If no `!` and no bare-`^` option pattern**: plain value (union of returns).
+- **If no `!` and no bare-`^` option pattern**: plain value (union of returns). A body with
+  only bare `^` is therefore plain: matching its call as an option is `cg-match` when the
+  callee is known, and a runtime stop when it is held as a function value (the value carries
+  its shape: `echo_runtime_fn_shape`; a result/option match calls a tagged i128 return, which
+  a plain callee does not produce). e26 `fn/010`, `fn/017`, `fn/018`.
 
 ### Inclusive range values (locked)
 

@@ -4406,6 +4406,34 @@ fn emit_call<'ctx>(
             cx.builder.build_unreachable().expect("unreachable");
 
             cx.builder.position_at_end(call_bb);
+            if expect_tagged {
+                // The match wants a tagged (result/option) value, which a callee returns as an
+                // i128 (payload, tag). A plain-shaped callee returns an i64: calling it as an
+                // i128 would read the tag from whatever the second return register held.
+                // The function value carries its real shape, so check it and stop with a
+                // message instead of matching on garbage.
+                let plain = cx
+                    .builder
+                    .build_int_compare(IntPredicate::EQ, shape, zero, "fn.plain")
+                    .expect("fn.plain");
+                let bad_bb = cx.context.append_basic_block(parent, "fn.shape");
+                let tagged_bb = cx.context.append_basic_block(parent, "fn.tagged");
+                cx.builder
+                    .build_conditional_branch(plain, bad_bb, tagged_bb)
+                    .expect("br shape");
+                cx.builder.position_at_end(bad_bb);
+                let (mp, ml) = emit_const_bytes(
+                    cx,
+                    b"a function value is matched as a result/option but its function returns a \
+                      plain value (a function is option-shaped only with both a valued and a bare `^`)",
+                );
+                let abort_f = cx.module.get_function(RT_ABORT).expect("abort");
+                cx.builder
+                    .build_call(abort_f, &[mp.into(), ml.into()], "")
+                    .expect("abort call");
+                cx.builder.build_unreachable().expect("unreachable");
+                cx.builder.position_at_end(tagged_bb);
+            }
             let ptr_ty = cx.context.ptr_type(AddressSpace::default());
             let fptr = cx
                 .builder
@@ -4425,7 +4453,6 @@ fn emit_call<'ctx>(
                     .expect("icall_t");
                 call.try_as_basic_value().unwrap_basic().into_int_value()
             } else {
-                let _ = shape;
                 let fty = cx.i64t.fn_type(&params, false);
                 let call = cx
                     .builder

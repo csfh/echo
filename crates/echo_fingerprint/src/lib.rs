@@ -35,7 +35,7 @@ pub const HIR_SCHEMA_VERSION: u32 = 4; // HirExprKind::Range
 pub const MIR_LOWERER_VERSION: u32 = 36; // a closed scope forgets the names it owned (sibling blocks may rebind a name)
 pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
-pub const CODEGEN_VERSION: u32 = 25; // null function value aborts instead of evaluating to 0
+pub const CODEGEN_VERSION: u32 = 26; // an indirect call matched as result/option checks the callee shape
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
 /// Bumped when runtime deep eq / identity eq / locator heap changes.
 pub const RUNTIME_ABI_VERSION: u32 = 71; // cheaper scope bookkeeping (tombstones only for deferred frees, leaf adoption skipped)
