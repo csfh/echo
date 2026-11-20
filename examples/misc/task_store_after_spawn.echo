@@ -19,3 +19,25 @@ $ start = () {
 $ job = start()
 - total = job
 io.print(str.from_int(total))
+
+; The other direction: a task stores into a list the spawner owns. The pairs it builds are
+; still there after the task is done.
+$ rows = [["start", "list"]]
++ fill = () [rows] {
+    ~ i = 0
+    * i < 3 {
+        $ key = str.from_int(1000 + i)
+        $ tag = str.from_int(i * 7)
+        ~ rows[] = [key, tag]
+        ~ i = i + 1
+    }
+    ^ 0
+}
+- filled = fill
+~ j = 0
+* j < 4 {
+    $ row = rows[j]
+    io.print(row[0])
+    io.print(row[1])
+    ~ j = j + 1
+}

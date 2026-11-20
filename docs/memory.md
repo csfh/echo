@@ -220,9 +220,13 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   callee allocates and pushes into a receiver the caller owns therefore outlives
   the callee's frame, and so does a key a loop iteration created and stored
   inside such an entry. A value stored into a foreign (task-captured) container
-  is pinned: it outlives every frame of the worker and is leaked rather than
-  freed. An unowned container is skipped; registering it later adopts what it
-  holds.
+  is pinned: everything reachable from it that a frame of the worker owns is marked
+  foreign, so it outlives every frame of the worker and is leaked rather than freed.
+  This includes an unowned inline literal (`rows[] = [key, tag]`) and what it holds
+  from *any* of the worker's frames: the literal has no owner to carry the walk, but
+  the `key` it references is freed with the iteration that built it unless the walk
+  reaches it (e26 `run/task/016`). An unowned container is skipped; registering it
+  later adopts what it holds.
 - **Adoption on register.** `echo_runtime_scope_register(root)` also owns every
   *unowned* managed allocation reachable from `root` (stopping at anything that
   already has an owner). Nested literals (`bag { items: [] }`) and natives that

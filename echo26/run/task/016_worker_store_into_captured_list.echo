@@ -1,0 +1,37 @@
+; A task pushes inline literals that hold strings it built into a captured list. They must still be
+; there after the task is done and the spawner has churned memory: the list outlives the task.
+/ std/io
+/ std/str
+/ std/time
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = str.from_int(777)
+    $ c = [81, 82, 83]
+    ^ a[0] + c[0]
+}
+
+$ rows = [["start", "list"]]
++ fill = () [rows] {
+    ~ i = 0
+    * i < 40 {
+        $ key = str.from_int(1000 + i)
+        $ tag = str.from_int(i * 7)
+        ~ rows[] = [key, tag]
+        ~ i = i + 1
+    }
+    ^ 0
+}
+- done = fill
+~ k = 0
+* k < 300 {
+    $ x = churn()
+    ~ k = k + 1
+}
+~ j = 0
+* j < 41 {
+    $ row = rows[j]
+    io.print(row[0])
+    io.print(row[1])
+    ~ j = j + 1
+}
