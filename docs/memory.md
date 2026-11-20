@@ -246,6 +246,25 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   `unpin_task`, run by the worker when the body is done (also after a panic),
   frees orphans. This covers functions that return the task handle and per-iteration
   spawns that are never joined in the spawning frame (`http.serve`).
+- **Late stores into a pinned container.** A task reads its captures after the spawn
+  returns, so a value the spawner stores into a pinned container *later* is reachable
+  from the task without having been pinned at spawn time, and the frame that owns it
+  can end first. The store barrier therefore also calls `pin_late(container, value)`:
+  if a task holds `container`, the value and what it reaches are pinned too, and the
+  pins hang off the container's own pin entry. The last `unpin_task` of the container
+  releases them (cascading). A value overwritten or removed from the container later
+  stays held until then: a bounded hold, not a leak. The walk skips the container
+  itself, so a value that points back at it does not make two pins keep each other
+  alive; a longer cycle among late-pinned values is leaked rather than freed. With no
+  task running the cost is one atomic load; otherwise one table lookup per store, and
+  a graph walk only into a pinned container (`store_cost_with_tasks`, an ignored test
+  in `scope.rs`, single-threaded: no measurable change without a task or into an
+  unpinned container, about +0.5 µs for a store into a container a task holds; while
+  any task is alive every store on every thread takes the global pin-table lock, and
+  contention under `http.serve` is unmeasured). Consequence for a
+  long-running task (a server that holds a shared table for its whole life): what is
+  stored into that table stays held until the task ends, including values later
+  overwritten.
 - **Foreign pins for tasks (worker side).** A task body runs on a worker whose
   scope state knows nothing about the spawner's values. `run_task_inner` pins the
   captured arguments and everything reachable from them as *foreign* for the run:
@@ -286,8 +305,6 @@ promoted into the first block's scope, which had already exited
 
 **Known gaps (follow-ups, not yet fixed):**
 
-- A value stored into a container a task captured, *after* the spawn, is not
-  pinned (only what was reachable at spawn time is).
 - Interleaved walks on different threads over the same shared graph can still
   re-visit a node (each walk's mark may be overwritten by the other's epoch); this
   costs work, never correctness.

@@ -1,0 +1,32 @@
+; A value stored into a captured list after the spawn must stay alive as long as the task does.
+; The function ends (freeing everything its frame owns) while the task is still asleep.
+/ std/io
+/ std/str
+/ std/time
+
+$ spawn_reader = () {
+    $ data = [[1, 2, 3]]
+    + t = () [data] {
+        time.sleep_ms(80)
+        ^ data[0][0] + data[1][0] + data[1][1] + data[1][2]
+    }
+    $ late = [40, 50, 60]
+    ~ data[] = late
+    ^ t
+}
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = str.from_int(777)
+    $ c = [81, 82, 83]
+    ^ a[0] + c[0]
+}
+
+$ job = spawn_reader()
+~ i = 0
+* i < 300 {
+    $ x = churn()
+    ~ i = i + 1
+}
+- v = job
+io.print(str.from_int(v))
