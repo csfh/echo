@@ -1,0 +1,21 @@
+; A task shares what it captures. A value stored into the captured list after the spawn
+; is still there when the task reads it, even though the function that spawned the task
+; has already returned.
+/ std/io
+/ std/str
+/ std/time
+
+$ start = () {
+    $ readings = [[1, 2, 3]]
+    + sum = () [readings] {
+        time.sleep_ms(50)
+        ^ readings[0][0] + readings[1][0] + readings[1][1] + readings[1][2]
+    }
+    $ late = [40, 50, 60]
+    ~ readings[] = late
+    ^ sum
+}
+
+$ job = start()
+- total = job
+io.print(str.from_int(total))

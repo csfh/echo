@@ -70,7 +70,8 @@ is not.
    (a function that returns the task handle, a loop iteration that spawns a task
    per connection and moves on). The runtime pins the reachable graph at spawn and
    frees values the spawner let go of when the last pin goes (`docs/memory.md`).
-   A value stored into a captured container *after* the spawn is not pinned.
+   A value stored into a captured container *after* the spawn is pinned too, for
+   as long as the container is.
 
 9. **Diagnostics (v0)**
    | Code | When |

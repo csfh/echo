@@ -471,6 +471,12 @@ pub(crate) fn store_barrier(container: i64, value: i64) {
     if container == 0 || value == 0 {
         return;
     }
+    store_barrier_owners(container, value);
+    // Outside the scope-state borrow: the walk takes the handle registry lock.
+    pin_late(container, value);
+}
+
+fn store_barrier_owners(container: i64, value: i64) {
     STATE.with(|c| {
         // A native may run while scope state is borrowed (never expected); skip then.
         let Ok(mut st) = c.try_borrow_mut() else {
@@ -552,6 +558,9 @@ struct Pin {
     count: u32,
     /// The owning frame released it while pinned; the last unpin frees it.
     orphan: bool,
+    /// Handles pinned because they were stored into this one after a task took it
+    /// ([`pin_late`]); each holds one pin that goes when this value's last pin does.
+    attached: Vec<i64>,
 }
 
 /// Handles pinned for the lifetime of the tasks they were passed to.
@@ -591,7 +600,8 @@ fn pinned_orphan(handle: i64) -> bool {
 /// (`http.serve` spawns a task per connection and moves on), so the spawner's frame
 /// ending must not free what the task still reads. The whole reachable graph is
 /// pinned, including values older frames own: any of those frames can end first.
-/// A value stored into a pinned container *after* the spawn is not pinned.
+/// A value stored into a pinned container *after* the spawn is pinned by the store
+/// barrier ([`pin_late`]).
 /// The walk uses its own visited set (no header writes) because it runs on the
 /// spawner's thread over values another thread may be walking.
 pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
@@ -620,6 +630,7 @@ pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
                 .or_insert(Pin {
                     count: 0,
                     orphan: false,
+                    attached: Vec::new(),
                 })
                 .count += 1;
             if fresh {
@@ -631,21 +642,25 @@ pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
 }
 
 /// Drop the pins taken by [`pin_for_task`]; a value whose owner already let go of it
-/// is freed by the last pin to go.
+/// is freed by the last pin to go. Values stored into a pinned one late
+/// ([`pin_late`]) go with it.
 pub(crate) fn unpin_task(pins: &[i64]) {
     let mut to_free = Vec::new();
     {
         let mut table = pinned();
-        for &h in pins {
+        let mut work: Vec<i64> = pins.to_vec();
+        while let Some(h) = work.pop() {
             let Some(pin) = table.get_mut(&h) else {
                 continue;
             };
             pin.count -= 1;
             if pin.count == 0 {
-                let orphan = pin.orphan;
-                table.remove(&h);
+                let Some(gone) = table.remove(&h) else {
+                    continue;
+                };
                 PINNED_ANY.fetch_sub(1, Ordering::AcqRel);
-                if orphan {
+                work.extend(gone.attached);
+                if gone.orphan {
                     to_free.push(h);
                 }
             }
@@ -654,6 +669,68 @@ pub(crate) fn unpin_task(pins: &[i64]) {
     // Outside the table lock: freeing takes the handle registry lock.
     for h in to_free {
         free_now(h);
+    }
+}
+
+/// `value` was just stored into `container`: if a task holds `container`, hold
+/// `value` and what it reaches for as long as the container is held.
+///
+/// The task reads the container after the spawn returns, so a value stored later
+/// is reachable from the task without having been pinned at spawn time, and the
+/// frame that owns it (or the one the store barrier moved it to) can end first.
+/// The pins hang off the container's own [`Pin`], not off a task: the barrier does
+/// not know which tasks hold the container, and the last of them to finish is the
+/// one that lets go. A value overwritten or removed later stays held until then.
+///
+/// One check of [`PINNED_ANY`] when no task is running; otherwise one table lookup
+/// per store, and a graph walk only into a pinned container. Lock order: the walk
+/// (handle registry) happens before the table is taken, and the check and the
+/// attach share one critical section, so a task that finishes in between leaves
+/// nothing pinned.
+fn pin_late(container: i64, value: i64) {
+    if PINNED_ANY.load(Ordering::Acquire) == 0 || (value as u64) < 4096 {
+        return;
+    }
+    if !pinned().contains_key(&container) {
+        return;
+    }
+    let mut seen: HandleSet = HandleSet::default();
+    // The container is held already, and holding it from its own attachment would
+    // make the pins keep each other alive.
+    seen.insert(container);
+    let mut queue = VecDeque::new();
+    if crate::is_live_heap(value) && seen.insert(value) {
+        queue.push_back(value);
+    }
+    let mut order = Vec::new();
+    while let Some(h) = queue.pop_front() {
+        order.push(h);
+        for child in child_candidates(h) {
+            if crate::is_live_heap(child) && seen.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+    if order.is_empty() {
+        return;
+    }
+    let mut table = pinned();
+    if !table.contains_key(&container) {
+        return; // the last task let go meanwhile: nothing to hold for
+    }
+    for &h in &order {
+        let pin = table.entry(h).or_insert_with(|| {
+            PINNED_ANY.fetch_add(1, Ordering::AcqRel);
+            Pin {
+                count: 0,
+                orphan: false,
+                attached: Vec::new(),
+            }
+        });
+        pin.count += 1;
+    }
+    if let Some(pin) = table.get_mut(&container) {
+        pin.attached.extend(order);
     }
 }
 
@@ -1511,6 +1588,230 @@ mod tests {
         test_reset();
     }
 
+    /// A value the spawner stores into a captured container *after* the spawn is held
+    /// for as long as the container is: here it is owned by a newer frame that ends
+    /// while the task still reads the container.
+    #[test]
+    fn late_store_of_a_block_local_value_into_a_pinned_container_is_pinned() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+
+        echo_runtime_scope_enter(1);
+        let late = echo_runtime_list_new();
+        echo_runtime_scope_register(late);
+        unsafe {
+            echo_runtime_list_push(container, late);
+        }
+        echo_runtime_scope_exit(1);
+        echo_runtime_scope_exit(0); // the spawner ends; the task is still running
+        assert!(crate::is_live_heap(container), "pinned container freed");
+        assert!(
+            crate::is_live_heap(late),
+            "late-stored value freed under the task"
+        );
+
+        unpin_task(&pins);
+        assert!(
+            !crate::is_live_heap(container) && !crate::is_live_heap(late),
+            "the last unpin frees the container and what was stored into it"
+        );
+        test_reset();
+    }
+
+    /// An inline literal nobody owns is adopted by the container's frame; that frame
+    /// ending must not free it under the task.
+    #[test]
+    fn late_store_of_an_unowned_value_into_a_pinned_container_is_pinned() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+        let late = echo_runtime_list_new(); // never registered
+        unsafe {
+            echo_runtime_list_push(container, late);
+        }
+        echo_runtime_scope_exit(0);
+        assert!(
+            crate::is_live_heap(late),
+            "late-stored literal freed under the task"
+        );
+
+        unpin_task(&pins);
+        assert!(!crate::is_live_heap(container) && !crate::is_live_heap(late));
+        test_reset();
+    }
+
+    /// The stored value's owner is an *older* frame than the container's: it can end
+    /// first just the same, so it is held too.
+    #[test]
+    fn late_store_of_an_older_frames_value_into_a_pinned_container_is_pinned() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let old = echo_runtime_list_new();
+        echo_runtime_scope_register(old);
+        echo_runtime_scope_enter(1);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+        unsafe {
+            echo_runtime_list_push(container, old);
+        }
+        echo_runtime_scope_exit(1);
+        echo_runtime_scope_exit(0);
+        assert!(
+            crate::is_live_heap(old),
+            "older frame's value freed under the task"
+        );
+
+        unpin_task(&pins);
+        assert!(!crate::is_live_heap(container) && !crate::is_live_heap(old));
+        test_reset();
+    }
+
+    /// What was stored late is released with the container's pin, not before, and a
+    /// container two tasks hold keeps it until both are done.
+    #[test]
+    fn late_pins_follow_the_containers_pins() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let first = pin_for_task(&[container]);
+        let second = pin_for_task(&[container]);
+        let late = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(container, late);
+        }
+        echo_runtime_scope_exit(0);
+        unpin_task(&first);
+        assert!(crate::is_live_heap(late), "still held by the second task");
+        unpin_task(&second);
+        assert!(!crate::is_live_heap(container) && !crate::is_live_heap(late));
+        test_reset();
+    }
+
+    /// A value stored into a late-stored value is held by the same pin: the cascade
+    /// releases attachments of attachments.
+    #[test]
+    fn late_store_into_a_late_stored_value_is_pinned() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+        echo_runtime_scope_enter(1);
+        let late = echo_runtime_list_new();
+        echo_runtime_scope_register(late);
+        unsafe {
+            echo_runtime_list_push(container, late);
+        }
+        let later = echo_runtime_list_new();
+        echo_runtime_scope_register(later);
+        unsafe {
+            echo_runtime_list_push(late, later);
+        }
+        echo_runtime_scope_exit(1);
+        echo_runtime_scope_exit(0);
+        assert!(crate::is_live_heap(late), "late value freed under the task");
+        assert!(
+            crate::is_live_heap(later),
+            "its own late value freed under the task"
+        );
+
+        unpin_task(&pins);
+        assert!(
+            !crate::is_live_heap(container)
+                && !crate::is_live_heap(late)
+                && !crate::is_live_heap(later),
+            "the last unpin frees all three"
+        );
+        test_reset();
+    }
+
+    /// A value that points back at the container must not make two pins keep each
+    /// other alive.
+    #[test]
+    fn late_store_of_a_value_that_points_back_does_not_leak() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+        let late = echo_runtime_list_new();
+        echo_runtime_scope_register(late);
+        unsafe {
+            echo_runtime_list_push(late, container); // late -> container
+            echo_runtime_list_push(container, late); // container -> late
+        }
+        echo_runtime_scope_exit(0);
+        assert!(crate::is_live_heap(container) && crate::is_live_heap(late));
+
+        unpin_task(&pins);
+        assert!(
+            !crate::is_live_heap(container) && !crate::is_live_heap(late),
+            "a cycle through the container was kept alive after its last unpin"
+        );
+        test_reset();
+    }
+
+    /// The task finishes before the spawner's frame: the late value is freed once,
+    /// by its owner, not by the unpin.
+    #[test]
+    fn late_store_then_unpin_before_the_frame_ends_frees_once() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+        let late = echo_runtime_list_new();
+        echo_runtime_scope_register(late);
+        unsafe {
+            echo_runtime_list_push(container, late);
+        }
+        unpin_task(&pins); // the task is done
+        assert!(
+            crate::is_live_heap(container) && crate::is_live_heap(late),
+            "the unpin freed what its frame still owns"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(container) && !crate::is_live_heap(late));
+        test_reset();
+    }
+
+    /// Storing into an unpinned container pins nothing.
+    #[test]
+    fn store_into_an_unpinned_container_is_not_pinned() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let other = pin_for_task(&[echo_runtime_list_new()]); // some task holds something else
+        let late = echo_runtime_list_new();
+        echo_runtime_scope_register(late);
+        unsafe {
+            echo_runtime_list_push(container, late);
+        }
+        echo_runtime_scope_exit(0);
+        assert!(
+            !crate::is_live_heap(late),
+            "an unpinned container's store was held"
+        );
+        unpin_task(&other);
+        test_reset();
+    }
+
     /// Two tasks sharing a value: it survives until both are done.
     #[test]
     fn task_pins_are_counted() {
@@ -1891,5 +2192,46 @@ mod tests {
             crate::free_handle::<crate::EchoBytes>(h);
         });
         echo_runtime_scope_exit(1);
+    }
+
+    /// What the late-pin check adds to a store (`cargo test --release -p echo_runtime
+    /// store_cost_with_tasks -- --ignored --nocapture`): a store of a small registered
+    /// list into a container, with no task running, with a task holding something
+    /// else, and into a container a task holds.
+    #[test]
+    #[ignore]
+    fn store_cost_with_tasks() {
+        use crate::echo_runtime_list_push;
+        use std::time::Instant;
+        const N: u64 = 200_000;
+        let run = |label: &str, container: i64| {
+            let t = Instant::now();
+            for _ in 0..N {
+                echo_runtime_scope_enter(2);
+                let v = echo_runtime_list_new();
+                echo_runtime_scope_register(v);
+                unsafe { echo_runtime_list_push(container, v) };
+                echo_runtime_scope_exit(2);
+            }
+            let ns = t.elapsed().as_nanos() as f64 / N as f64;
+            println!("{label:44} {ns:7.1} ns");
+        };
+        test_reset();
+        echo_runtime_scope_enter(1);
+        let free = echo_runtime_list_new();
+        echo_runtime_scope_register(free);
+        run("no task running", free);
+        let elsewhere = echo_runtime_list_new();
+        echo_runtime_scope_register(elsewhere);
+        let other = pin_for_task(&[elsewhere]);
+        run("a task holds something else", free);
+        unpin_task(&other);
+        let held = echo_runtime_list_new();
+        echo_runtime_scope_register(held);
+        let pins = pin_for_task(&[held]);
+        run("store into a container a task holds", held);
+        unpin_task(&pins);
+        echo_runtime_scope_exit(1);
+        test_reset();
     }
 }
