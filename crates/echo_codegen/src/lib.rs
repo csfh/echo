@@ -5976,6 +5976,7 @@ pub fn link_aot_with(
     let binary = work_dir.join(binary_name);
     let runtime =
         runtime_lib::find_runtime_staticlib_for(mode).map_err(|message| LinkError { message })?;
+    runtime_lib::verify_runtime_archive(&runtime).map_err(|message| LinkError { message })?;
     let clang = find_clang_for(mode).map_err(|message| LinkError { message })?;
 
     let mut cmd = clang_link_command(&clang, &ir_path, &binary, &runtime, mode, opt);
@@ -6809,8 +6810,10 @@ mod native_repr_tests {
 ///
 /// Hosts pass IR already optimized at the selected [`OptLevel`]. The key
 /// includes: IR bytes (opt participates via IR content), explicit `opt` token
-/// (defense in depth if two levels emit identical text), runtime ABI, and
-/// lower/codegen fingerprints so ABI or emitter changes never reuse a binary.
+/// (defense in depth if two levels emit identical text), runtime ABI, the runtime
+/// build id ([`echo_runtime::BUILD_ID`]: a hash of the runtime sources, so a runtime
+/// change never reuses a binary linked against the old one), and lower/codegen
+/// fingerprints so ABI or emitter changes never reuse a binary.
 #[must_use]
 pub fn aot_binary_cache_key(ir: &str) -> echo_cache::PhaseCacheKey {
     aot_binary_cache_key_with_opt(ir, OptLevel::O0)
@@ -6829,6 +6832,17 @@ pub fn aot_binary_cache_key_with(
     opt: OptLevel,
     mode: LinkMode,
 ) -> echo_cache::PhaseCacheKey {
+    aot_binary_cache_key_for_runtime(ir, opt, mode, echo_runtime::BUILD_ID)
+}
+
+/// [`aot_binary_cache_key_with`] for an explicit runtime build id.
+#[must_use]
+fn aot_binary_cache_key_for_runtime(
+    ir: &str,
+    opt: OptLevel,
+    mode: LinkMode,
+    runtime_build: &str,
+) -> echo_cache::PhaseCacheKey {
     use echo_cache::PhaseCacheKey;
     use echo_fingerprint::{ArtifactPhase, RUNTIME_ABI_VERSION, phase_fingerprint};
     let abi = RUNTIME_ABI_VERSION.to_string();
@@ -6843,6 +6857,7 @@ pub fn aot_binary_cache_key_with(
         &[
             ("artifact", "aot_binary"),
             ("runtime_abi", abi.as_str()),
+            ("runtime_build", runtime_build),
             ("lower_fp", lower_s.as_str()),
             ("codegen_fp", codegen_s.as_str()),
             ("opt", opt_s),
@@ -7147,6 +7162,30 @@ mod llvm_opt_tests {
         assert_ne!(
             aot_binary_cache_key_with(&o0.ir, OptLevel::O0, LinkMode::Dynamic).blob_name(),
             aot_binary_cache_key_with(&o0.ir, OptLevel::O0, LinkMode::Static).blob_name()
+        );
+    }
+
+    /// A runtime change must change the key: the linked binary embeds the runtime.
+    #[test]
+    fn aot_binary_key_follows_the_runtime_build_id() {
+        let ir = "define i64 @main() { ret i64 0 }";
+        let a = aot_binary_cache_key_for_runtime(ir, OptLevel::O0, LinkMode::Dynamic, "aaaa");
+        let b = aot_binary_cache_key_for_runtime(ir, OptLevel::O0, LinkMode::Dynamic, "bbbb");
+        assert_ne!(a.blob_name(), b.blob_name());
+        assert_eq!(
+            a.blob_name(),
+            aot_binary_cache_key_for_runtime(ir, OptLevel::O0, LinkMode::Dynamic, "aaaa")
+                .blob_name()
+        );
+        assert_eq!(
+            aot_binary_cache_key_with(ir, OptLevel::O0, LinkMode::Dynamic).blob_name(),
+            aot_binary_cache_key_for_runtime(
+                ir,
+                OptLevel::O0,
+                LinkMode::Dynamic,
+                echo_runtime::BUILD_ID
+            )
+            .blob_name()
         );
     }
 

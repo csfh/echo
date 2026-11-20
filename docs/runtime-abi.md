@@ -41,7 +41,7 @@ for builtins, and guarantees that AOT and JIT share one contract.
 3. `echo_std::RUNTIME_EXPORTS` entry (`runtime.name` → native)
 4. `echo_codegen`: declare symbol, emit arity (and void-return if needed), JIT map
 5. `std/**.echo` wrapper with product policy
-6. Proofs + version bumps (`RUNTIME_ABI_VERSION`, `STDLIB_VERSION`)
+6. Proofs + version bumps (`RUNTIME_ABI_VERSION` for a new or re-shaped symbol, `STDLIB_VERSION`); the runtime build id needs none
 
 Do **not** invent OS/UTF-8/socket/clock behavior only in Echo, or export a std
 API that has no native backing when native is required. Pure Echo std (e.g.

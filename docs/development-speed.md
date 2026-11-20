@@ -107,8 +107,12 @@ symbols or wrong std. Prefer:
 ```
 
 `STDLIB_VERSION` / `RUNTIME_ABI_VERSION` in `echo_fingerprint` should bump when
-those surfaces change so healthy cache keys diverge; `--no-cache` is the
-escape hatch when in doubt.
+those surfaces change (a std wrapper, a new or re-shaped `echo_runtime_*` symbol) so
+healthy cache keys diverge. A change to `echo_runtime` behavior alone needs no bump:
+the runtime build id (`docs/incremental.md` § Runtime build id) is derived from its
+sources, keys the linked-binary cache, and makes `xo` refuse a stale
+`libecho_runtime.a` with the rebuild command (`cargo build -p echo_runtime`).
+`--no-cache` is the escape hatch when in doubt.
 
 ```bash
 cargo build -p xo

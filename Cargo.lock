@@ -473,6 +473,7 @@ dependencies = [
  "echo_source",
  "echo_std",
  "inkwell",
+ "memchr",
 ]
 
 [[package]]

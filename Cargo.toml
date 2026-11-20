@@ -37,6 +37,11 @@ license = "MIT"
 debug = 1
 incremental = true
 
+# `xo` scans the runtime archive (~100 MiB in debug) for its build id on every link
+# (`echo_codegen::runtime_lib`); unoptimized memchr made that ~0.3 s.
+[profile.dev.package.memchr]
+opt-level = 3
+
 [profile.test]
 debug = 1
 incremental = false

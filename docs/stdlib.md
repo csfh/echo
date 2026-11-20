@@ -278,7 +278,7 @@ lits, for-in, struct field ops, deep `==`, scope ownership, tasks, string builde
 
 1. **Classify** — needs native? or pure Echo?
 2. If native: implement + unit-test in `echo_runtime`; add `RT_*` + `RUNTIME_EXPORTS` + codegen declare/arity/JIT.
-3. Bump `RUNTIME_ABI_VERSION` / `STDLIB_VERSION` as appropriate.
+3. Bump `RUNTIME_ABI_VERSION` (new or re-shaped symbol) / `STDLIB_VERSION` (std wrapper surface) as appropriate. Runtime behavior alone needs no bump: the runtime build id is derived from sources.
 4. Write `std/…` wrappers (policy, result shapes, exports); co-located `xo test`.
 5. Update this inventory + [`runtime-abi.md`](runtime-abi.md) symbol table when durable.
 
@@ -561,7 +561,7 @@ strings after `fs.create_dir_all` / other result-returning callees.
 [ ] If Rust: implement via a crate (or std), not a hand-rolled codec/crypto/parser
 [ ] Runtime + unit tests (if native)
 [ ] RT_* + RUNTIME_EXPORTS + codegen arity/JIT
-[ ] Bump RUNTIME_ABI_VERSION / STDLIB_VERSION when surface changes
+[ ] Bump RUNTIME_ABI_VERSION / STDLIB_VERSION when the symbol / std surface changes (not for runtime behavior alone)
 [ ] std/**.echo + \ exports + co-located xo test
 [ ] echo26/run/<domain>/NNN_*.echo + .run (+ reject if must-fail)
 [ ] examples/misc when user-runnable

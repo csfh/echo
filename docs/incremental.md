@@ -160,12 +160,39 @@ cacheable compiler meaning (see crate header comments).
   `/tmp` may use a **different** `.xo` than the workspace — `xo cache clean`
   only cleans the root you pass / the entry’s project.
 
+### Runtime build id
+
+A linked binary embeds `libecho_runtime.a`, so a runtime change must never reuse a
+binary or link an old archive. Nobody bumps a number for this:
+
+- `crates/echo_runtime/build.rs` hashes `src/**` and `Cargo.toml` (FNV-1a, 64 bit)
+  into `echo_runtime::BUILD_ID`, and the staticlib carries
+  `echo-runtime-build-id:<id>;` (`ECHO_RUNTIME_BUILD_MARKER`).
+- `xo` embeds the id of the runtime sources it was compiled with. The AOT binary
+  key includes it (`runtime_build`), so any runtime source edit misses the cache.
+- `link_aot_with` scans the archive for `echo_runtime::build_marker()` before
+  calling clang (`runtime_lib::verify_runtime_archive`). A different id, or none,
+  fails with `was built from different runtime sources than this xo` and the
+  rebuild command. `ECHO_RUNTIME_LIB` is checked the same way.
+- The JIT links the runtime rlib into `xo` itself and needs no check.
+- `cargo build -p xo` refreshes an archive under `target/debug/deps/`, and the
+  finder links the newest one; after a runtime change, `cargo build -p echo_runtime`
+  also refreshes `target/debug/libecho_runtime.a`. `scripts/gate` always runs it.
+- Only `echo_runtime`'s own sources are hashed; it has no workspace dependencies. A
+  dependency added later (a workspace crate, or a `Cargo.lock` version bump) must be
+  folded into `build.rs`, or the id will miss that change.
+
+`RUNTIME_ABI_VERSION` stays for the **symbol surface** the emitted IR targets (a new
+`echo_runtime_*` symbol, a changed arity); it is part of the IR and Codegen cache
+keys. A runtime fix that changes only behavior needs no bump.
+
 ### AOT binary cache (v4)
 
 - After IR is available, `xo run` (AOT path) keys a native binary with
   `aot_binary_cache_key_with_opt(ir, opt)`: post-opt IR bytes + **opt** token +
-  runtime ABI + lower/codegen fingerprints under `.xo/cache/codegen/`
-  (distinct blob name from IR text). Default run/build is **dynamic** link mode.
+  runtime ABI + **runtime build id** + lower/codegen fingerprints under
+  `.xo/cache/codegen/` (distinct blob name from IR text). Default run/build is
+  **dynamic** link mode.
 - Opt participates via IR content **and** the explicit token (if two levels
   emit identical text they still do not collide).
 - **`xo build --static`** / **`--image`** keys with
@@ -173,6 +200,8 @@ cacheable compiler meaning (see crate header comments).
   reuses a dynamic blob (ADR 0018).
 - **Hit:** write cached bytes to a temp path and exec (skip clang).
 - **Miss:** `link_aot_with` (clang backend at the build's `-O` after in-process mid-end) then store.
+  Before clang runs, the archive it found is checked against the runtime build id
+  (below); a stale one is refused instead of linked.
 - `--cache-status` prints `aot cache: hit|miss|bypass`.
 - **`xo build -o`** uses the **same** AOT binary cache key and store as `xo run`
   (hit → write cached bytes to `-o`; miss → link, store, write `-o`), plus the
