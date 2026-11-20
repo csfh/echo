@@ -37,7 +37,9 @@ pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
 pub const CODEGEN_VERSION: u32 = 27; // phi edges name each MIR block's exit LLVM block (indirect call in a loop)
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
-/// Bumped when runtime deep eq / identity eq / locator heap changes.
+/// Bumped when the symbol surface the emitted IR targets changes (new symbol, changed arity,
+/// deep eq / identity eq / locator heap). Runtime behavior alone does not need it:
+/// `echo_runtime::BUILD_ID` is derived from the sources and keys the linked-binary cache.
 pub const RUNTIME_ABI_VERSION: u32 = 71; // cheaper scope bookkeeping (tombstones only for deferred frees, leaf adoption skipped)
 pub const STDLIB_VERSION: u32 = 41; // streamed HTTP + std/store + std/git
 pub const DIAGNOSTICS_VERSION: u32 = 1;

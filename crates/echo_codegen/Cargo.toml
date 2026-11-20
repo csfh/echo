@@ -18,4 +18,5 @@ echo_source = { path = "../echo_source" }
 echo_std = { path = "../echo_std" }
 echo_cache = { path = "../echo_cache" }
 echo_fingerprint = { path = "../echo_fingerprint" }
+memchr = "2"
 inkwell = { version = "0.9", default-features = false, features = ["llvm22-1-prefer-dynamic", "target-x86", "target-aarch64"] }

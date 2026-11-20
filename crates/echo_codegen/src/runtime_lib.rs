@@ -5,8 +5,78 @@
 //! archive. Do not compare the archive to `xo`'s mtime: Cargo writes `xo`
 //! after the staticlib, and a later `xo`-only rebuild must still link.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+/// Length of a build id as `build.rs` writes it (16 hex digits).
+const BUILD_ID_LEN: usize = 16;
+
+/// The build ids stamped into a runtime archive (`echo_runtime::build_marker`).
+///
+/// Reads `reader` in blocks, carrying the tail across block boundaries so a marker
+/// split between two reads is still found. A sound archive has exactly one.
+fn stamped_build_ids(mut reader: impl Read) -> std::io::Result<Vec<String>> {
+    const BLOCK: usize = 4 << 20;
+    let prefix = echo_runtime::BUILD_MARKER_PREFIX.as_bytes();
+    let finder = memchr::memmem::Finder::new(prefix);
+    // A marker is `prefix` + id + `;`; keep enough of the tail to see one split.
+    let carry = prefix.len() + BUILD_ID_LEN + 1;
+    let mut buf = vec![0u8; BLOCK + carry];
+    let mut filled = 0;
+    let mut ids: Vec<String> = Vec::new();
+    loop {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            return Ok(ids);
+        }
+        filled += n;
+        for at in finder.find_iter(&buf[..filled]) {
+            let rest = &buf[at + prefix.len()..filled];
+            if let Some(end) = rest.iter().take(BUILD_ID_LEN + 1).position(|&b| b == b';') {
+                let id = String::from_utf8_lossy(&rest[..end]).into_owned();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        if filled > carry {
+            buf.copy_within(filled - carry..filled, 0);
+            filled = carry;
+        }
+    }
+}
+
+/// Refuse a runtime archive that was not built from the runtime sources this `xo`
+/// was compiled with.
+///
+/// The archive's symbols can all be present while its behavior is old (a runtime
+/// fix in `echo_runtime` that nobody rebuilt into `libecho_runtime.a`); linking it
+/// would silently run the old code. `ECHO_RUNTIME_LIB` is checked the same way.
+pub(crate) fn verify_runtime_archive(archive: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive)
+        .map_err(|e| format!("open runtime archive {}: {e}", archive.display()))?;
+    let ids = stamped_build_ids(file)
+        .map_err(|e| format!("read runtime archive {}: {e}", archive.display()))?;
+    check_stamped_ids(&ids, echo_runtime::BUILD_ID, archive)
+}
+
+fn check_stamped_ids(ids: &[String], expected: &str, archive: &Path) -> Result<(), String> {
+    if ids.iter().any(|id| id == expected) {
+        return Ok(());
+    }
+    let found = if ids.is_empty() {
+        "no build id (built before build ids existed?)".to_string()
+    } else {
+        format!("build id {}", ids.join(", "))
+    };
+    Err(format!(
+        "{} was built from different runtime sources than this xo: it has {found}, this xo \
+         expects {expected}. Rebuild it (`cargo build -p echo_runtime`), or point \
+         ECHO_RUNTIME_LIB at a matching libecho_runtime.a.",
+        archive.display()
+    ))
+}
 
 /// Resolve the staticlib used by [`crate::link_aot`].
 ///
@@ -148,6 +218,113 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
+
+    fn marker_for(id: &str) -> Vec<u8> {
+        format!("{}{id};", echo_runtime::BUILD_MARKER_PREFIX).into_bytes()
+    }
+
+    #[test]
+    fn stamped_id_is_found_in_the_middle_of_an_archive() {
+        let mut bytes = vec![7u8; 1000];
+        bytes.extend(marker_for("0123456789abcdef"));
+        bytes.extend(vec![9u8; 1000]);
+        let ids = stamped_build_ids(&bytes[..]).unwrap();
+        assert_eq!(ids, vec!["0123456789abcdef".to_string()]);
+    }
+
+    /// A marker that straddles two reads is still found (the reader hands out tiny
+    /// chunks), and one seen in two overlapping blocks is reported once.
+    #[test]
+    fn stamped_id_split_across_reads_is_found_once() {
+        struct Drip<'a>(&'a [u8]);
+        impl Read for Drip<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(out.len()).min(5);
+                out[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let mut bytes = vec![1u8; 33];
+        bytes.extend(marker_for("fedcba9876543210"));
+        bytes.extend(vec![2u8; 77]);
+        let ids = stamped_build_ids(Drip(&bytes)).unwrap();
+        assert_eq!(ids, vec!["fedcba9876543210".to_string()]);
+    }
+
+    #[test]
+    fn archive_without_a_marker_has_no_ids() {
+        assert!(
+            stamped_build_ids(&b"just some object code"[..])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn matching_id_passes_and_a_stale_or_unstamped_archive_is_refused() {
+        let path = Path::new("target/debug/libecho_runtime.a");
+        let mine = echo_runtime::BUILD_ID;
+        assert!(check_stamped_ids(&[mine.to_string()], mine, path).is_ok());
+        let stale = check_stamped_ids(&["0000000000000000".to_string()], mine, path)
+            .expect_err("a different id must be refused");
+        assert!(
+            stale.contains("0000000000000000") && stale.contains(mine),
+            "{stale}"
+        );
+        assert!(stale.contains("cargo build -p echo_runtime"), "{stale}");
+        let none = check_stamped_ids(&[], mine, path).expect_err("no id must be refused");
+        assert!(none.contains("no build id"), "{none}");
+    }
+
+    /// `verify_runtime_archive` reads the file: a stamp from these sources links, a
+    /// stamp from other sources (or none) is refused before clang runs.
+    #[test]
+    fn verify_runtime_archive_checks_the_file_it_is_given() {
+        let dir = temp_dir();
+        let write = |name: &str, tail: Vec<u8>| {
+            let path = dir.join(name);
+            let mut bytes = vec![3u8; 5000];
+            bytes.extend(tail);
+            bytes.extend(vec![4u8; 5000]);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let good = write("good.a", echo_runtime::build_marker().into_bytes());
+        let stale = write("stale.a", marker_for("0000000000000000"));
+        let bare = write("bare.a", Vec::new());
+        assert!(verify_runtime_archive(&good).is_ok());
+        let err = verify_runtime_archive(&stale).unwrap_err();
+        assert!(
+            err.contains("stale.a") && err.contains("0000000000000000"),
+            "{err}"
+        );
+        assert!(
+            verify_runtime_archive(&bare)
+                .unwrap_err()
+                .contains("no build id")
+        );
+        assert!(verify_runtime_archive(&dir.join("missing.a")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What the check adds to one link (`cargo test -p echo_codegen verify_runtime_archive_cost
+    /// -- --ignored --nocapture`): one pass over the archive `cargo build -p echo_runtime` made.
+    #[test]
+    #[ignore]
+    fn verify_runtime_archive_cost() {
+        let path = find_runtime_staticlib().expect("build echo_runtime first");
+        let len = fs::metadata(&path).unwrap().len();
+        let t = std::time::Instant::now();
+        let r = verify_runtime_archive(&path);
+        println!(
+            "{}: {} MiB in {:?} -> {:?}",
+            path.display(),
+            len >> 20,
+            t.elapsed(),
+            r
+        );
+    }
 
     fn temp_dir() -> PathBuf {
         let p = std::env::temp_dir().join(format!(

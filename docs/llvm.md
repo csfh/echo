@@ -90,7 +90,11 @@ LLVM IR emission, optimization modes (`-O`), JIT vs AOT, and host tools (`opt`,
   The linker takes the **newest** matching archive so a leftover unhashed
   `.a` cannot hide a current `deps/` build. `ECHO_RUNTIME_LIB` is an explicit
   path. A missing archive, or clang `undefined reference` to `echo_runtime_*`,
-  tells you to `cargo build -p echo_runtime`.
+  tells you to `cargo build -p echo_runtime`. The archive found (newest or
+  `ECHO_RUNTIME_LIB`) must carry the build id of the runtime sources this `xo` was
+  built from, or the link is refused before clang runs (about 10 ms for the debug
+  archive; [`incremental.md`](incremental.md) § Runtime build id). Static (musl)
+  links go through the same check; it has not been exercised against a musl archive.
 - `xo build --static` / `--image`: `musl-clang` (or `ECHO_MUSL_CLANG`) and a musl
   `libecho_runtime.a` (`cargo build -p echo_runtime --target
   x86_64-unknown-linux-musl`, or `ECHO_RUNTIME_LIB`). The link is rejected if

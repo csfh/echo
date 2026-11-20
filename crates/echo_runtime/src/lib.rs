@@ -6,6 +6,30 @@
 //! Heap values (lists, strings) carry a magic header so `echo_runtime_print_i64`
 //! can print either integers or heap objects (same `runtime.print` entry).
 
+/// Hash of this crate's sources (`build.rs`): the identity of the runtime build.
+///
+/// `xo` embeds the one it was built with and refuses to link a `libecho_runtime.a`
+/// stamped with another ([`build_marker`]); its linked-binary cache is keyed on it.
+pub const BUILD_ID: &str = env!("ECHO_RUNTIME_BUILD_ID");
+
+/// Text that precedes [`BUILD_ID`] in the marker stamped into the staticlib.
+pub const BUILD_MARKER_PREFIX: &str = "echo-runtime-build-id:";
+
+/// The bytes a `libecho_runtime.a` built from these sources contains.
+///
+/// The static below carries the same text, so scanning an archive for this string
+/// says whether it was built from the sources this crate was compiled with. The
+/// trailing `;` ends the id, so one id can never match as a prefix of another.
+#[must_use]
+pub fn build_marker() -> String {
+    format!("{BUILD_MARKER_PREFIX}{BUILD_ID};")
+}
+
+#[used]
+#[unsafe(no_mangle)]
+pub static ECHO_RUNTIME_BUILD_MARKER: &[u8] =
+    concat!("echo-runtime-build-id:", env!("ECHO_RUNTIME_BUILD_ID"), ";").as_bytes();
+
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -2104,6 +2128,20 @@ pub unsafe extern "C" fn echo_runtime_http_parse_request(raw: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The id is 16 hex digits and the stamped marker is exactly `build_marker()`:
+    /// `xo` scans archives for the latter, so the two must never drift apart.
+    #[test]
+    fn build_id_is_stamped_into_the_archive_marker() {
+        assert_eq!(BUILD_ID.len(), 16);
+        assert!(
+            BUILD_ID.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{BUILD_ID}"
+        );
+        assert_eq!(ECHO_RUNTIME_BUILD_MARKER, build_marker().as_bytes());
+        assert!(build_marker().starts_with(BUILD_MARKER_PREFIX));
+        assert!(build_marker().ends_with(';'));
+    }
 
     #[test]
     fn string_from_utf8_and_print_dispatch() {

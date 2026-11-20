@@ -171,11 +171,13 @@ ensure_debug_xo() {
   if [[ ! -x "$GATE_ROOT/target/debug/xo" ]]; then
     run_quiet cargo build -q -p xo
   fi
-  if [[ ! -f "$GATE_ROOT/target/debug/libecho_runtime.a" ]]; then
-    run_quiet cargo build -q -p echo_runtime
-    if [[ -x "$GATE_ROOT/scripts/ci/stage-runtime-lib.sh" ]]; then
-      run_quiet "$GATE_ROOT/scripts/ci/stage-runtime-lib.sh" debug || true
-    fi
+  # Always build the runtime archive: cargo does nothing when it is current, and `xo`
+  # refuses to link an archive built from other runtime sources than its own
+  # (`echo_runtime::BUILD_ID`), so a stale one must not be left in place.
+  run_quiet cargo build -q -p echo_runtime
+  if [[ ! -f "$GATE_ROOT/target/debug/libecho_runtime.a" ]] \
+    && [[ -x "$GATE_ROOT/scripts/ci/stage-runtime-lib.sh" ]]; then
+    run_quiet "$GATE_ROOT/scripts/ci/stage-runtime-lib.sh" debug || true
   fi
 }
 
@@ -351,7 +353,7 @@ run_layer() {
       run_examples "${focus[@]+"${focus[@]}"}"
       ;;
     echo26)
-      run_quiet cargo build -q -p xo -p e26
+      run_quiet cargo build -q -p xo -p e26 -p echo_runtime
       run_quiet cargo run -q -p e26 -- --binary "$GATE_ROOT/target/debug/xo"
       ;;
     workspace)
