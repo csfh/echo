@@ -494,9 +494,8 @@ fn store_barrier_owners(container: i64, value: i64) {
                 }
                 if c_idx == FOREIGN_OWNER {
                     // The container outlives every frame of this thread: pin the
-                    // value's graph (leaked, like an unowned value) instead of
-                    // freeing it at exit.
-                    promote_owned_graph(&mut st, value, v_idx, FOREIGN_OWNER);
+                    // value's graph (leaked) instead of freeing it at exit.
+                    pin_graph_foreign(&mut st, value);
                 } else if v_idx > c_idx {
                     claim_for_container(&mut st, value, c_idx);
                 }
@@ -509,13 +508,50 @@ fn store_barrier_owners(container: i64, value: i64) {
                 let Some(&c_idx) = st.owner.get(&container) else {
                     return;
                 };
-                if c_idx == FOREIGN_OWNER || c_idx >= st.stack.len() || !is_managed_handle(value) {
+                if !is_managed_handle(value) {
+                    return;
+                }
+                if c_idx == FOREIGN_OWNER {
+                    // An inline literal stored into a foreign container: nobody owns
+                    // it, but what it holds may belong to a frame of this thread.
+                    pin_graph_foreign(&mut st, value);
+                    return;
+                }
+                if c_idx >= st.stack.len() {
                     return;
                 }
                 claim_for_container(&mut st, value, c_idx);
             }
         }
     });
+}
+
+/// A container this thread does not own now references `root`: nothing reachable
+/// from it may be freed by a frame of this thread. Every allocation a frame here owns
+/// is marked [`FOREIGN_OWNER`] (leaked, never freed by a frame); unowned ones are left
+/// alone, and the walk stops at ones already foreign.
+///
+/// Walks the whole graph, not one frame's part of it: a literal stored from an
+/// iteration can hold a value an older frame owns, and that frame ending would free
+/// it under the container just the same.
+fn pin_graph_foreign(st: &mut ScopeState, root: i64) {
+    let epoch = next_epoch();
+    let mut queue = VecDeque::new();
+    if mark_epoch(root, epoch) {
+        queue.push_back(root);
+    }
+    while let Some(h) = queue.pop_front() {
+        match st.owner.get(&h).copied() {
+            Some(FOREIGN_OWNER) => continue,
+            Some(_) => rehome(st, h, FOREIGN_OWNER),
+            None => {}
+        }
+        for child in managed_children(h) {
+            if mark_epoch(child, epoch) {
+                queue.push_back(child);
+            }
+        }
+    }
 }
 
 /// Move `root` and everything reachable from it that is unowned or owned by a
@@ -1786,6 +1822,55 @@ mod tests {
         );
         echo_runtime_scope_exit(0);
         assert!(!crate::is_live_heap(container) && !crate::is_live_heap(late));
+        test_reset();
+    }
+
+    /// What a task body does to a container it captured: store an inline literal
+    /// that holds a value the body built in a loop iteration, then finish. The
+    /// container belongs to the spawner's thread and outlives the task, so what it
+    /// references must too.
+    fn worker_fills(container: i64, pins: &[i64]) -> (i64, i64) {
+        let mut made = (0, 0);
+        std::thread::scope(|s| {
+            made = s
+                .spawn(|| {
+                    let foreign = pin_foreign_graphs(&[container]);
+                    echo_runtime_scope_enter(0);
+                    echo_runtime_scope_enter(1);
+                    let key = crate::bytes_to_handle(vec![1, 2, 3]);
+                    echo_runtime_scope_register(key);
+                    // An inline literal (`rows[] = [key, tag]`) is never registered.
+                    let literal = echo_runtime_list_new();
+                    unsafe {
+                        crate::echo_runtime_list_push(literal, key);
+                        crate::echo_runtime_list_push(container, literal);
+                    }
+                    echo_runtime_scope_exit(1);
+                    echo_runtime_scope_exit(0);
+                    unpin_foreign(&foreign);
+                    unpin_task(pins);
+                    (literal, key)
+                })
+                .join()
+                .expect("worker");
+        });
+        made
+    }
+
+    /// A worker's store into a captured container: the stored literal and what it
+    /// holds are still alive once the task is done, because the spawner's container
+    /// still references them.
+    #[test]
+    fn worker_store_into_a_captured_container_survives_the_task() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container]);
+        let (literal, key) = worker_fills(container, &pins);
+        assert!(crate::is_live_heap(literal), "stored literal freed");
+        assert!(crate::is_live_heap(key), "value inside the literal freed");
+        echo_runtime_scope_exit(0);
         test_reset();
     }
 
