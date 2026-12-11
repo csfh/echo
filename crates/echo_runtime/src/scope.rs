@@ -588,6 +588,7 @@ fn hand_over(st: &mut ScopeState, root: i64, hold: Hold, handed: &[i64]) {
 
 /// Length of this thread's list of handed-over allocations: take it when a task body
 /// starts, pass it to [`release_handed`] when the body is done.
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn handed_mark() -> usize {
     STATE.with(|c| c.borrow().handed.len())
 }
@@ -595,6 +596,7 @@ pub(crate) fn handed_mark() -> usize {
 /// Forget what the task body that started at `mark` handed to other threads: the
 /// foreign marks go (they only guarded against adoption while the body ran, and nothing
 /// is freed before the last unpin, which comes after this).
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn release_handed(mark: usize) {
     STATE.with(|c| {
         let mut st = c.borrow_mut();
@@ -806,6 +808,7 @@ fn drain_handoffs(st: &mut ScopeState) {
 }
 
 /// The handles among `handles` that a frame of this thread owns.
+#[cfg(any(feature = "host-io", test))]
 fn owned_by_this_thread(handles: &[i64]) -> HandleSet {
     STATE.with(|c| match c.try_borrow() {
         Ok(st) => handles
@@ -828,6 +831,7 @@ fn owned_by_this_thread(handles: &[i64]) -> HandleSet {
 /// barrier ([`pin_late`]).
 /// The walk uses its own visited set (no header writes) because it runs on the
 /// spawner's thread over values another thread may be walking.
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
     let mut seen: HandleSet = HandleSet::default();
     let mut queue = VecDeque::new();
@@ -873,6 +877,7 @@ pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
 /// Drop the pins taken by [`pin_for_task`]; a value whose owner already let go of it
 /// is freed by the last pin to go. Values stored into a pinned one late
 /// ([`pin_late`]) go with it.
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn unpin_task(pins: &[i64]) {
     let mut to_free = Vec::new();
     {
@@ -1015,6 +1020,7 @@ fn pin_late(container: i64, value: i64, handed: Option<&[i64]>) -> Hold {
 /// worker's frame and free it at task exit while the spawner still uses it.
 /// Values this thread already owns (a task run inline on the spawning thread) are
 /// left alone.
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn pin_foreign_graphs(args: &[i64]) -> Vec<i64> {
     let mut pinned = Vec::new();
     STATE.with(|c| {
@@ -1046,6 +1052,7 @@ pub(crate) fn pin_foreign_graphs(args: &[i64]) -> Vec<i64> {
 }
 
 /// Drop the pins taken by [`pin_foreign_graphs`] (only those still foreign).
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn unpin_foreign(pinned: &[i64]) {
     STATE.with(|c| {
         let mut st = c.borrow_mut();
