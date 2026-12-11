@@ -295,9 +295,7 @@ impl Subst {
             },
             Type::Option(i) => Type::option(self.apply(i)),
             Type::Result { ok, err } => Type::result(self.apply(ok), self.apply(err)),
-            Type::Union(xs) => {
-                Type::union_of(xs.iter().map(|x| self.apply(x)))
-            }
+            Type::Union(xs) => Type::union_of(xs.iter().map(|x| self.apply(x))),
             other => other.clone(),
         }
     }

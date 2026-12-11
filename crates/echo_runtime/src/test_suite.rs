@@ -10,11 +10,11 @@
 //! `test.it` cases.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::{echo_runtime_fn_code, echo_runtime_fn_shape, string_data, FN_SHAPE_PLAIN};
+use crate::{FN_SHAPE_PLAIN, echo_runtime_fn_code, echo_runtime_fn_shape, string_data};
 
 /// Serialize appends to bench JSONL output.
 static BENCH_OUT_LOCK: Mutex<()> = Mutex::new(());
@@ -260,9 +260,7 @@ fn run_benches(benches: Vec<Case>) -> i64 {
 
     let passed = total as i64 - failed;
     let suite_elapsed = fmt_ns(suite_start.elapsed());
-    eprintln!(
-        "xo test --bench: {passed} passed, {failed} failed, {total} total ({suite_elapsed})"
-    );
+    eprintln!("xo test --bench: {passed} passed, {failed} failed, {total} total ({suite_elapsed})");
     failed
 }
 
@@ -339,11 +337,17 @@ fn append_bench_jsonl(result: Result<BenchRecord<'_>, &str>) {
     {
         Ok(mut f) => {
             if let Err(e) = f.write_all(line.as_bytes()) {
-                eprintln!("xo test --bench: cannot write {}: {e}", path.to_string_lossy());
+                eprintln!(
+                    "xo test --bench: cannot write {}: {e}",
+                    path.to_string_lossy()
+                );
             }
         }
         Err(e) => {
-            eprintln!("xo test --bench: cannot open {}: {e}", path.to_string_lossy());
+            eprintln!(
+                "xo test --bench: cannot open {}: {e}",
+                path.to_string_lossy()
+            );
         }
     }
 }

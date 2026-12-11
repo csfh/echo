@@ -4,8 +4,8 @@ use std::io::{Read, Write};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 use crate::{
-    bytes_data, bytes_to_handle, echo_runtime_float_from_f64, echo_runtime_struct_new, header_at,
-    string_data, string_to_handle, struct_set_str, HEAP_MAGIC,
+    HEAP_MAGIC, bytes_data, bytes_to_handle, echo_runtime_float_from_f64, echo_runtime_struct_new,
+    header_at, string_data, string_to_handle, struct_set_str,
 };
 
 // --- URL parse (owned product; pure-Echo products free slice strings) ---
@@ -372,11 +372,7 @@ fn clean_path(p: &str) -> String {
         s = format!("/{s}");
     }
     if s.is_empty() {
-        if absolute {
-            "/".into()
-        } else {
-            ".".into()
-        }
+        if absolute { "/".into() } else { ".".into() }
     } else {
         s
     }
@@ -408,12 +404,19 @@ fn path_rel_str(base: &str, target: &str) -> Option<String> {
     let base_parts: Vec<&str> = if base == "/" || base == "." {
         Vec::new()
     } else {
-        base.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect()
+        base.trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
     };
     let target_parts: Vec<&str> = if target == "/" || target == "." {
         Vec::new()
     } else {
-        target.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect()
+        target
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
     };
     let mut i = 0;
     while i < base_parts.len() && i < target_parts.len() && base_parts[i] == target_parts[i] {
@@ -1110,7 +1113,10 @@ mod tests {
         assert_ne!(ct, 0);
         let out = echo_runtime_aes_gcm_decrypt(key_h, nonce_h, ct);
         assert_ne!(out, 0);
-        assert_eq!(String::from_utf8(bytes_data(out).unwrap()).unwrap(), "secret");
+        assert_eq!(
+            String::from_utf8(bytes_data(out).unwrap()).unwrap(),
+            "secret"
+        );
     }
 
     #[cfg(unix)]
@@ -1178,19 +1184,11 @@ mod tests {
         assert_ne!(r, 0);
         // ok field
         let ok_name = b"ok";
-        let ok = unsafe {
-            crate::echo_runtime_struct_get(r, ok_name.as_ptr(), ok_name.len())
-        };
+        let ok = unsafe { crate::echo_runtime_struct_get(r, ok_name.as_ptr(), ok_name.len()) };
         assert_eq!(ok, 1);
-        let stdin = unsafe {
-            crate::echo_runtime_struct_get(r, b"stdin".as_ptr(), 5)
-        };
-        let stdout = unsafe {
-            crate::echo_runtime_struct_get(r, b"stdout".as_ptr(), 6)
-        };
-        let child = unsafe {
-            crate::echo_runtime_struct_get(r, b"child".as_ptr(), 5)
-        };
+        let stdin = unsafe { crate::echo_runtime_struct_get(r, b"stdin".as_ptr(), 5) };
+        let stdout = unsafe { crate::echo_runtime_struct_get(r, b"stdout".as_ptr(), 6) };
+        let child = unsafe { crate::echo_runtime_struct_get(r, b"child".as_ptr(), 5) };
         assert_ne!(stdin, 0);
         assert_ne!(stdout, 0);
         assert_ne!(child, 0);

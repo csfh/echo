@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::Value;
 
-use crate::session::{outgoing_to_json, LspSession};
+use crate::session::{LspSession, outgoing_to_json};
 
 /// Run the language server on stdin/stdout until `exit` (or stdin EOF).
 pub fn run_stdio() -> io::Result<()> {

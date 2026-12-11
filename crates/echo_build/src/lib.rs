@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use echo_fingerprint::{
-    invalidated_phases, phase_and_downstream, ArtifactPhase, CacheMode, CompilerComponent,
+    ArtifactPhase, CacheMode, CompilerComponent, invalidated_phases, phase_and_downstream,
 };
 
 /// Stable crate identity for workspace linkage checks.

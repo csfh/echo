@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use echo_ast::Stmt;
 use echo_parser::parse;
-use echo_pipeline::{compile_to_llvm_with, AnalyzeOptions, OptLevel};
+use echo_pipeline::{AnalyzeOptions, OptLevel, compile_to_llvm_with};
 use echo_semantics::infer_last_expr_type;
 use echo_source::SourceMap;
 use rustyline::completion::{Completer, Pair};
@@ -55,9 +55,15 @@ fn run_interactive(session: &mut ReplSession) {
         let _ = editor.load_history(path);
     }
 
-    println!("{ANSI_DIM}Echo REPL — shared pipeline + JIT. :quit / :exit / Ctrl-D to leave.{ANSI_RESET}");
-    println!("{ANSI_DIM}Multi-line: keep braces open. Session keeps successful statements.{ANSI_RESET}");
-    println!("{ANSI_DIM}Eager hints: complete int expressions show  → i32|i64 <value> (dim).{ANSI_RESET}");
+    println!(
+        "{ANSI_DIM}Echo REPL — shared pipeline + JIT. :quit / :exit / Ctrl-D to leave.{ANSI_RESET}"
+    );
+    println!(
+        "{ANSI_DIM}Multi-line: keep braces open. Session keeps successful statements.{ANSI_RESET}"
+    );
+    println!(
+        "{ANSI_DIM}Eager hints: complete int expressions show  → i32|i64 <value> (dim).{ANSI_RESET}"
+    );
 
     let mut pending = String::new();
     let mut pending_brace_depth = 0i32;
@@ -469,10 +475,7 @@ fn execute_source(source: &str) -> Result<i64, String> {
             let code = d.code.as_deref().unwrap_or("-");
             if let Some(span) = d.span {
                 let (line, col) = line_map.line_col_1based(span.start);
-                msg.push_str(&format!(
-                    "{sev}[{code}] {line}:{col}: {}\n",
-                    d.message
-                ));
+                msg.push_str(&format!("{sev}[{code}] {line}:{col}: {}\n", d.message));
             } else {
                 msg.push_str(&format!("{sev}[{code}]: {}\n", d.message));
             }
@@ -505,7 +508,10 @@ fn repl_history_path() -> Option<PathBuf> {
         })?;
     let dir = state_home.join("xo");
     if let Err(err) = std::fs::create_dir_all(&dir) {
-        eprintln!("xo repl: cannot create history dir {}: {err}", dir.display());
+        eprintln!(
+            "xo repl: cannot create history dir {}: {err}",
+            dir.display()
+        );
         return None;
     }
     Some(dir.join("history"))
@@ -914,11 +920,7 @@ mod tests {
         let out = eval_display(&mut s, "B");
         assert_eq!(out.trim(), "42");
 
-        let mut s = repl_lines(&[
-            "$ add = (a, b) {",
-            "    ^ a + b",
-            "}",
-        ]);
+        let mut s = repl_lines(&["$ add = (a, b) {", "    ^ a + b", "}"]);
         let out = eval_display(&mut s, "add(20, 22)");
         assert_eq!(out.trim(), "42");
 
@@ -1024,7 +1026,11 @@ mod tests {
 
         eval_chunk(&mut s, "$ x = 1", false);
         let out = eval_display(&mut s, "x + v");
-        assert_eq!(out.trim(), "8", "later inputs must not leave unjoined tasks");
+        assert_eq!(
+            out.trim(),
+            "8",
+            "later inputs must not leave unjoined tasks"
+        );
     }
 
     #[test]
@@ -1038,4 +1044,3 @@ mod tests {
         assert_eq!(st2, 0);
     }
 }
-

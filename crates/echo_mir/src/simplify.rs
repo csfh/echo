@@ -879,7 +879,7 @@ fn term_eq(a: &Terminator, b: &Terminator) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        analyze_reprs, construct_ssa, structured_to_cfg, CallTarget, MirRetShape, MirStmt,
+        CallTarget, MirRetShape, MirStmt, analyze_reprs, construct_ssa, structured_to_cfg,
     };
     use echo_ast::BinaryOp;
 

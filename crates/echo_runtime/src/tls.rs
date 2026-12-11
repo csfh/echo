@@ -434,7 +434,11 @@ mod tests {
         for v in [0i64, 4096, 10_000, 1 << 40, -8, i64::MAX, list] {
             for max in [64i64, 0, -1] {
                 let got = crate::bytes_data(echo_runtime_tls_read_all(v, max));
-                assert_eq!(got.unwrap_or_default(), Vec::<u8>::new(), "value {v} max {max}");
+                assert_eq!(
+                    got.unwrap_or_default(),
+                    Vec::<u8>::new(),
+                    "value {v} max {max}"
+                );
             }
         }
     }

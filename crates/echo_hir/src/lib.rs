@@ -12,7 +12,7 @@ use echo_ast::{
     BinaryOp, BindLeader, Expr, File, Ident, LoopKind, MatchArmKind, Stmt, StringKind, TaskBody,
     TaskJoinKind, UnaryOp, Width,
 };
-use echo_semantics::{effects_in_stmts, ReturnShape};
+use echo_semantics::{ReturnShape, effects_in_stmts};
 use echo_source::Span;
 
 /// Stable crate identity for workspace linkage checks.
@@ -79,8 +79,6 @@ pub struct HirBody {
     /// Span of the bind that introduced this body.
     pub span: Span,
 }
-
-
 
 #[derive(Debug, Clone)]
 pub enum HirStmt {
@@ -176,10 +174,7 @@ pub enum HirStmt {
 pub enum HirLoopKind {
     Infinite,
     While(HirExpr),
-    For {
-        item: String,
-        iter: HirExpr,
-    },
+    For { item: String, iter: HirExpr },
 }
 
 #[derive(Debug, Clone)]
@@ -482,15 +477,17 @@ fn hir_body_returns_named_structs(
     ) -> bool {
         for s in stmts {
             match s {
-                HirStmt::Bind { name, init: Some(v), .. }
+                HirStmt::Bind {
+                    name,
+                    init: Some(v),
+                    ..
+                }
                 | HirStmt::Assign { name, value: v, .. } => {
                     if let Some(tys) = expr_named_structs(v, known, locals) {
                         locals.insert(name.clone(), tys);
                     }
                 }
-                HirStmt::Return {
-                    value: Some(v), ..
-                } => {
+                HirStmt::Return { value: Some(v), .. } => {
                     let Some(tys) = expr_named_structs(v, known, locals) else {
                         return false;
                     };
@@ -499,7 +496,9 @@ fn hir_body_returns_named_structs(
                         found.insert(ty);
                     }
                 }
-                HirStmt::If { arms, else_body, .. } => {
+                HirStmt::If {
+                    arms, else_body, ..
+                } => {
                     for (_, body) in arms {
                         let mut arm_locals = locals.clone();
                         if !walk(body, known, &mut arm_locals, found, any) {
@@ -758,12 +757,7 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     // Evaluate capture names in the **parent** scope as spawn args.
                     let arg_hir: Vec<HirExpr> = captures
                         .iter()
-                        .map(|c| {
-                            hexpr(
-                                c.span,
-                                HirExprKind::Name(c.name.clone()),
-                            )
-                        })
+                        .map(|c| hexpr(c.span, HirExprKind::Name(c.name.clone())))
                         .collect();
                     HirStmt::TaskSpawnFn {
                         fn_symbol: symbol,
@@ -1035,9 +1029,7 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
         },
         Expr::Duration { text, .. } => match parse_duration_nanos(text) {
             Ok(nanos) => HirExprKind::Duration { nanos },
-            Err(msg) => HirExprKind::Unsupported {
-                message: msg,
-            },
+            Err(msg) => HirExprKind::Unsupported { message: msg },
         },
         Expr::Locator { kind, text, .. } => HirExprKind::LocatorLit {
             kind: *kind,
@@ -1081,28 +1073,19 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
                 } else {
                     // Param/local holding a function value → call through value.
                     HirExprKind::CallValue {
-                        callee: Box::new(hexpr(
-                            callee.span(),
-                            HirExprKind::Name(name.clone()),
-                        )),
+                        callee: Box::new(hexpr(callee.span(), HirExprKind::Name(name.clone()))),
                         args: a,
                     }
                 }
             }
-            Expr::Field {
-                base,
-                field,
-                ..
-            } => match base.as_ref() {
-                Expr::Name(Ident { name: base_name, .. })
-                    if cx.import_modules.contains(base_name) =>
-                {
-                    HirExprKind::ModuleCall {
-                        module: base_name.clone(),
-                        name: field.name.clone(),
-                        args: args.iter().map(|a| lower_expr(a, cx)).collect(),
-                    }
-                }
+            Expr::Field { base, field, .. } => match base.as_ref() {
+                Expr::Name(Ident {
+                    name: base_name, ..
+                }) if cx.import_modules.contains(base_name) => HirExprKind::ModuleCall {
+                    module: base_name.clone(),
+                    name: field.name.clone(),
+                    args: args.iter().map(|a| lower_expr(a, cx)).collect(),
+                },
                 _ => HirExprKind::MethodCall {
                     receiver: Box::new(lower_expr(base, cx)),
                     method: field.name.clone(),
@@ -1115,7 +1098,9 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
             },
         },
         Expr::Field { base, field, .. } => match base.as_ref() {
-            Expr::Name(Ident { name: base_name, .. }) => {
+            Expr::Name(Ident {
+                name: base_name, ..
+            }) => {
                 if cx.import_modules.contains(base_name) {
                     HirExprKind::ModuleField {
                         module: base_name.clone(),
@@ -1123,10 +1108,7 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
                     }
                 } else {
                     HirExprKind::Field {
-                        base: Box::new(hexpr(
-                            base.span(),
-                            HirExprKind::Name(base_name.clone()),
-                        )),
+                        base: Box::new(hexpr(base.span(), HirExprKind::Name(base_name.clone()))),
                         field: field.name.clone(),
                     }
                 }
@@ -1142,10 +1124,7 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
         },
         Expr::Receiver { .. } => HirExprKind::Name(RECV_PARAM.into()),
         Expr::StructLit { path, fields, .. } => {
-            let name = path
-                .last()
-                .map(|id| id.name.clone())
-                .unwrap_or_default();
+            let name = path.last().map(|id| id.name.clone()).unwrap_or_default();
             HirExprKind::StructLit {
                 name,
                 fields: fields
@@ -1190,7 +1169,7 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
                 span,
             });
             HirExprKind::FnRef { symbol }
-        },
+        }
     };
     hexpr(span, kind)
 }
@@ -1368,10 +1347,8 @@ fn extract_struct_fields(
 fn parse_number_kind(text: &str, width: Option<Width>) -> HirExprKind {
     let t = text.replace('_', "");
     // Hex/bin are integers only (no `.` / exponent forms).
-    let is_radix = t.starts_with("0x")
-        || t.starts_with("0X")
-        || t.starts_with("0b")
-        || t.starts_with("0B");
+    let is_radix =
+        t.starts_with("0x") || t.starts_with("0X") || t.starts_with("0b") || t.starts_with("0B");
     if !is_radix && (t.contains('.') || t.contains('e') || t.contains('E')) {
         match t.parse::<f64>() {
             Ok(value) => HirExprKind::Float { value, width },
@@ -1485,7 +1462,9 @@ mod tests {
             .entry
             .iter()
             .find_map(|s| match s {
-                HirStmt::TaskSpawnFn { fn_symbol, args, .. } => Some((fn_symbol, args)),
+                HirStmt::TaskSpawnFn {
+                    fn_symbol, args, ..
+                } => Some((fn_symbol, args)),
                 _ => None,
             })
             .expect("a TaskSpawnFn");
@@ -1646,9 +1625,7 @@ $ apply = (x) {
         };
         assert_eq!(nested_sym, nested[0].symbol.as_str());
         let call_sym = apply.body.iter().find_map(|s| match s {
-            HirStmt::Return {
-                value: Some(e), ..
-            } => match &e.kind {
+            HirStmt::Return { value: Some(e), .. } => match &e.kind {
                 HirExprKind::Call { symbol, .. } => Some(symbol.as_str()),
                 _ => None,
             },

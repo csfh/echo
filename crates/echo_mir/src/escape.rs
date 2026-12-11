@@ -744,7 +744,7 @@ fn collect_uses(e: &MirExpr, used: &mut HashSet<String>) {
 mod tests {
     use super::*;
     use crate::{
-        analyze_reprs, construct_ssa, simplify_local, structured_to_cfg, MirRetShape, MirStmt,
+        MirRetShape, MirStmt, analyze_reprs, construct_ssa, simplify_local, structured_to_cfg,
     };
     use echo_ast::BinaryOp;
 

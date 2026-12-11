@@ -15,11 +15,11 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use mio::{Events, Poll, Registry, Token, Waker};
 #[cfg(unix)]
 use mio::Interest;
+use mio::{Events, Poll, Registry, Token, Waker};
 
-use crate::task::{run_task_inner, SharedTask};
+use crate::task::{SharedTask, run_task_inner};
 
 /// OS handle used for I/O parking (fd on Unix, socket on Windows).
 #[cfg(unix)]
@@ -243,13 +243,26 @@ fn arm_register(state: &LoopState, token_id: usize, fd: IoRaw, readable: bool, w
 }
 
 #[cfg(windows)]
-fn arm_register(_state: &LoopState, _token_id: usize, _fd: IoRaw, _readable: bool, _writable: bool) {
+fn arm_register(
+    _state: &LoopState,
+    _token_id: usize,
+    _fd: IoRaw,
+    _readable: bool,
+    _writable: bool,
+) {
     // mio::unix::SourceFd is not available; waiter is still installed so wait_fd
     // can park briefly (see wait_fd_windows) while net retries.
 }
 
 #[cfg(not(any(unix, windows)))]
-fn arm_register(_state: &LoopState, _token_id: usize, _fd: IoRaw, _readable: bool, _writable: bool) {}
+fn arm_register(
+    _state: &LoopState,
+    _token_id: usize,
+    _fd: IoRaw,
+    _readable: bool,
+    _writable: bool,
+) {
+}
 
 /// Wait until token is signaled, then deregister `fd`.
 pub fn wait_fd(token_id: usize, fd: IoRaw) {

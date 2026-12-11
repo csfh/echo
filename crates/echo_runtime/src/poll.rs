@@ -40,4 +40,3 @@ mod tests {
         assert_eq!(token(1), Token(1));
     }
 }
-

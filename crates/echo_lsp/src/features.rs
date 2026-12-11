@@ -7,19 +7,17 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use echo_ast::{Expr, File, Stmt};
-use echo_index::{extract, ModuleFacts};
-use echo_lexer::{lex, TokenKind};
+use echo_index::{ModuleFacts, extract};
+use echo_lexer::{TokenKind, lex};
 use echo_parser::format_source;
-use echo_pipeline::{analyze, AnalyzeOptions, AnalysisProduct, AnalyzedModule};
+use echo_pipeline::{AnalysisProduct, AnalyzeOptions, AnalyzedModule, analyze};
 use echo_semantics::{BindingKind, ValueKind};
 use echo_source::{SourceFile, SourceId, Span};
 use echo_syntax::LeaderKind;
 
 use crate::document::path_to_uri;
-use crate::names::{
-    collect_names, name_at_offset, references_to, NameHit, NameRole,
-};
-use crate::position::{byte_to_position, position_to_byte, Position};
+use crate::names::{NameHit, NameRole, collect_names, name_at_offset, references_to};
+use crate::position::{Position, byte_to_position, position_to_byte};
 
 /// Shared analysis snapshot for one entry (overlays applied).
 #[must_use]
@@ -39,12 +37,13 @@ pub fn analysis_product(
 
 /// Module for a path inside a product (path equality by canonicalize when possible).
 #[must_use]
-pub fn module_for_path<'a>(product: &'a AnalysisProduct, path: &Path) -> Option<&'a AnalyzedModule> {
+pub fn module_for_path<'a>(
+    product: &'a AnalysisProduct,
+    path: &Path,
+) -> Option<&'a AnalyzedModule> {
     let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     product.modules.iter().find(|m| {
-        m.path == path
-            || m.path == canon
-            || m.path.canonicalize().ok().as_ref() == Some(&canon)
+        m.path == path || m.path == canon || m.path.canonicalize().ok().as_ref() == Some(&canon)
     })
 }
 
@@ -202,11 +201,7 @@ fn definition_of(
                 range: span_to_range(text, s.span),
             });
         }
-        if let Some((_, _, span)) = facts
-            .top_binds
-            .iter()
-            .find(|(n, _, _)| n == &hit.name)
-        {
+        if let Some((_, _, span)) = facts.top_binds.iter().find(|(n, _, _)| n == &hit.name) {
             return Some(Location {
                 uri: path_to_uri(path),
                 range: span_to_range(text, *span),
@@ -282,11 +277,7 @@ fn resolve_import_export(
                     range: span_to_range(&ttext, e.span),
                 });
             }
-            if let Some((_, _, span)) = facts
-                .top_binds
-                .iter()
-                .find(|(n, _, _)| n == export_name)
-            {
+            if let Some((_, _, span)) = facts.top_binds.iter().find(|(n, _, _)| n == export_name) {
                 return Some(Location {
                     uri: path_to_uri(target),
                     range: span_to_range(&ttext, *span),
@@ -336,9 +327,8 @@ pub fn references(
                 NameRole::BindDef | NameRole::StructDef | NameRole::MemberDef | NameRole::Param
             )
             && n.span == hit.span
-            && hit.role
-                != NameRole::BindDef
-                && hit.role != NameRole::StructDef
+            && hit.role != NameRole::BindDef
+            && hit.role != NameRole::StructDef
         {
             // still include def if cursor was on a use — filter only when listing without decl
         }
@@ -545,7 +535,13 @@ pub fn completion(
 
     if after_dot {
         // Members of known structs + exports of imports (best-effort).
-        for s in module.file.as_ref().map(extract).into_iter().flat_map(|f| f.structs) {
+        for s in module
+            .file
+            .as_ref()
+            .map(extract)
+            .into_iter()
+            .flat_map(|f| f.structs)
+        {
             for m in s.members {
                 if prefix.is_empty() || m.name.starts_with(&prefix) {
                     items.push(CompletionItem {
@@ -697,8 +693,15 @@ fn find_call_at(file: &File, offset: u32) -> Option<CallSite> {
     best
 }
 
-fn consider_call(best: &mut Option<CallSite>, callee: &Expr, args: &[Expr], span: Span, offset: u32) {
-    if !crate::names::span_contains(span, offset) && !(offset >= span.start.0 && offset <= span.end.0)
+fn consider_call(
+    best: &mut Option<CallSite>,
+    callee: &Expr,
+    args: &[Expr],
+    span: Span,
+    offset: u32,
+) {
+    if !crate::names::span_contains(span, offset)
+        && !(offset >= span.start.0 && offset <= span.end.0)
     {
         // Allow being inside parens of call
         if offset < span.start.0 || offset > span.end.0 {
@@ -748,8 +751,7 @@ fn find_call_in_stmt(stmt: &Stmt, offset: u32, best: &mut Option<CallSite>) {
                 echo_ast::AssignTarget::Name(_) => {}
             }
         }
-        Stmt::Expr(e)
-        | Stmt::ErrorReturn(echo_ast::ErrorReturnStmt { value: e, .. }) => {
+        Stmt::Expr(e) | Stmt::ErrorReturn(echo_ast::ErrorReturnStmt { value: e, .. }) => {
             find_call_in_expr(e, offset, best);
         }
         Stmt::Return(r) => {
@@ -810,10 +812,15 @@ fn find_call_in_expr(expr: &Expr, offset: u32, best: &mut Option<CallSite>) {
                 find_call_in_expr(a, offset, best);
             }
         }
-        Expr::Unary { expr, .. }
-        | Expr::WidthCast { expr, .. }
-        | Expr::Group { expr, .. } => find_call_in_expr(expr, offset, best),
-        Expr::Binary { left, right, .. } | Expr::Range { start: left, end: right, .. } => {
+        Expr::Unary { expr, .. } | Expr::WidthCast { expr, .. } | Expr::Group { expr, .. } => {
+            find_call_in_expr(expr, offset, best)
+        }
+        Expr::Binary { left, right, .. }
+        | Expr::Range {
+            start: left,
+            end: right,
+            ..
+        } => {
             find_call_in_expr(left, offset, best);
             find_call_in_expr(right, offset, best);
         }
@@ -962,7 +969,9 @@ pub fn rename(
             if facts.top_binds.iter().any(|(n, _, _)| n == new_name)
                 || facts.structs.iter().any(|s| s.name == new_name)
             {
-                return RenameResult::Err(format!("rename would shadow existing name `{new_name}`"));
+                return RenameResult::Err(format!(
+                    "rename would shadow existing name `{new_name}`"
+                ));
             }
         }
     }
