@@ -30,6 +30,7 @@ choice must stick forever—then add an ADR.
 | [0015](0015-echo-2026-canonical-edition.md) | Echo 2026 edition + canonical public Language Spec |
 | [0016](0016-scope-owned-memory.md) | Scope-owned memory: promote / demote / release on scope exit |
 | [0018](0018-static-aot-scratch-oci.md) | Static AOT + scratch OCI packaging |
+| [0019](0019-cross-thread-store-handoff.md) | A worker's store into another thread's container is handed to that thread |
 
 ### Language surface
 

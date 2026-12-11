@@ -1,0 +1,39 @@
+; A task stores a literal into a captured list and keeps using what it built afterwards: the list
+; it binds next must not take the stored strings back and free them when the iteration ends.
+/ std/io
+/ std/str
+/ std/time
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = str.from_int(777)
+    $ c = [81, 82, 83]
+    ^ a[0] + c[0]
+}
+
+$ rows = [["start", "list"]]
++ fill = () [rows] {
+    ~ i = 0
+    * i < 20 {
+        $ key = str.from_int(2000 + i)
+        $ tag = str.from_int(i * 3)
+        ~ rows[] = [key, tag]
+        $ mine = [key, tag]
+        $ again = [mine]
+        ~ i = i + 1
+    }
+    ^ 0
+}
+- done = fill
+~ k = 0
+* k < 300 {
+    $ x = churn()
+    ~ k = k + 1
+}
+~ j = 0
+* j < 21 {
+    $ row = rows[j]
+    io.print(row[0])
+    io.print(row[1])
+    ~ j = j + 1
+}

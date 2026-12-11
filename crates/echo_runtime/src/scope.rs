@@ -16,8 +16,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::thread::ThreadId;
 
 use crate::{
     HEAP_MAGIC, KIND_BYTES, KIND_FLOAT, KIND_FN, KIND_LIST, KIND_LOCATOR, KIND_RANGE, KIND_STRING,
@@ -64,6 +66,10 @@ struct ScopeState {
     dead: HandleSet,
     /// Deferred physical frees (event-loop batching).
     deferred: Vec<i64>,
+    /// Allocations this thread's task bodies handed to another thread ([`HandOff`]):
+    /// marked [`FOREIGN_OWNER`] so no frame here adopts or frees them, and cleared
+    /// when the task that handed them is done ([`release_handed`]).
+    handed: Vec<i64>,
 }
 
 struct ScopeFrame {
@@ -471,12 +477,25 @@ pub(crate) fn store_barrier(container: i64, value: i64) {
     if container == 0 || value == 0 {
         return;
     }
-    store_barrier_owners(container, value);
     // Outside the scope-state borrow: the walk takes the handle registry lock.
-    pin_late(container, value);
+    let mut handed = Vec::new();
+    let hold = if PINNED_ANY.load(Ordering::Acquire) == 0 {
+        Hold::NotHeld
+    } else {
+        let foreign = STATE.with(|c| match c.try_borrow() {
+            Ok(st) if st.owner.get(&container) == Some(&FOREIGN_OWNER) => {
+                handed = handed_graph(&st, value);
+                true
+            }
+            _ => false,
+        });
+        pin_late(container, value, foreign.then_some(&handed[..]))
+    };
+    store_barrier_owners(container, value, hold, &handed);
 }
 
-fn store_barrier_owners(container: i64, value: i64) {
+/// What a store does to ownership on this thread; `hold` is what [`pin_late`] did.
+fn store_barrier_owners(container: i64, value: i64, hold: Hold, handed: &[i64]) {
     STATE.with(|c| {
         // A native may run while scope state is borrowed (never expected); skip then.
         let Ok(mut st) = c.try_borrow_mut() else {
@@ -493,9 +512,8 @@ fn store_barrier_owners(container: i64, value: i64) {
                     return; // stale
                 }
                 if c_idx == FOREIGN_OWNER {
-                    // The container outlives every frame of this thread: pin the
-                    // value's graph (leaked) instead of freeing it at exit.
-                    pin_graph_foreign(&mut st, value);
+                    // The container outlives every frame of this thread.
+                    hand_over(&mut st, value, hold, handed);
                 } else if v_idx > c_idx {
                     claim_for_container(&mut st, value, c_idx);
                 }
@@ -514,13 +532,77 @@ fn store_barrier_owners(container: i64, value: i64) {
                 if c_idx == FOREIGN_OWNER {
                     // An inline literal stored into a foreign container: nobody owns
                     // it, but what it holds may belong to a frame of this thread.
-                    pin_graph_foreign(&mut st, value);
+                    hand_over(&mut st, value, hold, handed);
                     return;
                 }
                 if c_idx >= st.stack.len() {
                     return;
                 }
                 claim_for_container(&mut st, value, c_idx);
+            }
+        }
+    });
+}
+
+/// The allocations reachable from `root` that a frame of this thread owns or nobody
+/// owns: what a store into another thread's container hands over. The walk stops at
+/// allocations already foreign here (another thread's, or already handed).
+fn handed_graph(st: &ScopeState, root: i64) -> Vec<i64> {
+    let epoch = next_epoch();
+    let mut out = Vec::new();
+    let mut queue = VecDeque::new();
+    if mark_epoch(root, epoch) {
+        queue.push_back(root);
+    }
+    while let Some(h) = queue.pop_front() {
+        if st.owner.get(&h) == Some(&FOREIGN_OWNER) {
+            continue;
+        }
+        out.push(h);
+        for child in managed_children(h) {
+            if mark_epoch(child, epoch) {
+                queue.push_back(child);
+            }
+        }
+    }
+    out
+}
+
+/// A container this thread does not own now references `root`. If its owning thread
+/// will adopt the store (`Queued`, or `Orphaned`: pinned and freed by the last
+/// unpin), the `handed` allocations are marked foreign here and remembered, so no
+/// frame of this thread frees them or adopts them again (a later `scope_register`
+/// would) until the task is done ([`release_handed`]); otherwise they keep the old
+/// protection and leak ([`pin_graph_foreign`]).
+fn hand_over(st: &mut ScopeState, root: i64, hold: Hold, handed: &[i64]) {
+    match hold {
+        Hold::Queued | Hold::Orphaned => {
+            for &h in handed {
+                rehome(st, h, FOREIGN_OWNER);
+                st.handed.push(h);
+            }
+        }
+        Hold::NotHeld | Hold::Held => pin_graph_foreign(st, root),
+    }
+}
+
+/// Length of this thread's list of handed-over allocations: take it when a task body
+/// starts, pass it to [`release_handed`] when the body is done.
+pub(crate) fn handed_mark() -> usize {
+    STATE.with(|c| c.borrow().handed.len())
+}
+
+/// Forget what the task body that started at `mark` handed to other threads: the
+/// foreign marks go (they only guarded against adoption while the body ran, and nothing
+/// is freed before the last unpin, which comes after this).
+pub(crate) fn release_handed(mark: usize) {
+    STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        let st = &mut *st;
+        let from = mark.min(st.handed.len());
+        for h in st.handed.drain(from..) {
+            if st.owner.get(&h) == Some(&FOREIGN_OWNER) {
+                st.owner.remove(&h);
             }
         }
     });
@@ -590,6 +672,7 @@ fn mark_epoch_if_handle(st: &ScopeState, child: i64, epoch: u32) -> bool {
 }
 
 /// A value some task holds: how many tasks, and whether its owner already let go.
+#[derive(Default)]
 struct Pin {
     count: u32,
     /// The owning frame released it while pinned; the last unpin frees it.
@@ -597,36 +680,141 @@ struct Pin {
     /// Handles pinned because they were stored into this one after a task took it
     /// ([`pin_late`]); each holds one pin that goes when this value's last pin does.
     attached: Vec<i64>,
+    /// The thread whose frames own this handle (the spawner, when it pinned it): where
+    /// a worker's stores into it are handed ([`HandOff`]). `None` when no frame of the
+    /// pinning thread owned it, so a worker keeps leaking what it stores there.
+    owner: Option<ThreadId>,
+}
+
+/// A value a worker stored into a container another thread owns, waiting for that
+/// thread to adopt it into the container's frame (docs/adr/0019).
+struct HandOff {
+    container: i64,
+    value: i64,
+    /// `value` and everything reachable from it, all pinned on `container`'s entry.
+    graph: Vec<i64>,
+}
+
+/// Every pin, and the hand-offs between threads.
+///
+/// One lock for both, so that "this container is an orphan" and "this hand-off is
+/// pending" can never be observed out of step: a hand-off into an orphaned container
+/// has no frame left to adopt it, and one pending when the container becomes an orphan
+/// is converted in the same critical section.
+#[derive(Default)]
+struct PinTable {
+    pins: HashMap<i64, Pin, HandleBuild>,
+    /// Hand-offs per owning thread, drained by that thread at `scope_exit`.
+    mail: HashMap<ThreadId, Vec<HandOff>>,
+    /// One flag per thread that owns pinned containers: set while `mail` has an entry
+    /// for it, so `scope_exit` pays one thread-local load and never takes this lock.
+    flags: HashMap<ThreadId, Arc<AtomicBool>>,
+}
+
+impl Deref for PinTable {
+    type Target = HashMap<i64, Pin, HandleBuild>;
+    fn deref(&self) -> &Self::Target {
+        &self.pins
+    }
+}
+
+impl DerefMut for PinTable {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.pins
+    }
+}
+
+thread_local! {
+    /// This thread's "hand-offs are waiting" flag (shared with [`PinTable::flags`]).
+    static MY_MAIL: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
 }
 
 /// Handles pinned for the lifetime of the tasks they were passed to.
 ///
 /// Global, not per thread: the pin is taken on the spawner's thread and dropped on
-/// the worker's. Lock order: this table first, then the handle registry.
-static PINNED: LazyLock<Mutex<HashMap<i64, Pin, HandleBuild>>> =
-    LazyLock::new(|| Mutex::new(HashMap::default()));
+/// the worker's. Lock order: this table first, then the handle registry. Never take
+/// it while holding a borrow of `STATE` that something below could re-enter, except
+/// from [`physical_free`] and [`drain_handoffs`], which already run under one.
+static PINNED: LazyLock<Mutex<PinTable>> = LazyLock::new(|| Mutex::new(PinTable::default()));
 
 /// Number of pinned handles: lets the common release path skip the table.
 static PINNED_ANY: AtomicUsize = AtomicUsize::new(0);
 
-fn pinned() -> std::sync::MutexGuard<'static, HashMap<i64, Pin, HandleBuild>> {
+fn pinned() -> std::sync::MutexGuard<'static, PinTable> {
     PINNED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Mark `handle` orphaned if a task holds it; true means "do not free now".
+///
+/// Hand-offs still waiting for `handle` have no frame left to adopt them once it is
+/// an orphan, so what they carry becomes orphan too: freed with the container, by
+/// the last unpin.
 fn pinned_orphan(handle: i64) -> bool {
     if PINNED_ANY.load(Ordering::Acquire) == 0 {
         return false;
     }
-    match pinned().get_mut(&handle) {
-        Some(pin) => {
-            pin.orphan = true;
-            true
+    let mut table = pinned();
+    let Some(pin) = table.get_mut(&handle) else {
+        return false;
+    };
+    pin.orphan = true;
+    if let Some(thread) = pin.owner {
+        let waiting = match table.mail.get_mut(&thread) {
+            Some(list) => {
+                let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(list)
+                    .into_iter()
+                    .partition(|h| h.container == handle);
+                *list = rest;
+                mine
+            }
+            None => Vec::new(),
+        };
+        for hand in waiting {
+            for node in hand.graph {
+                if let Some(pin) = table.get_mut(&node) {
+                    pin.orphan = true;
+                }
+            }
         }
-        None => false,
     }
+    true
+}
+
+/// This thread's hand-offs, adopted into the frames that own their containers.
+///
+/// Runs first in `scope_exit`, before the exiting frame frees anything, so what a
+/// worker stored into one of its containers is released with it. A container this
+/// thread no longer owns leaves its hand-offs where they are (leaked, as before).
+fn drain_handoffs(st: &mut ScopeState) {
+    let me = std::thread::current().id();
+    let waiting = {
+        let mut table = pinned();
+        MY_MAIL.with(|flag| flag.store(false, Ordering::SeqCst));
+        table.mail.remove(&me)
+    };
+    for hand in waiting.into_iter().flatten() {
+        let Some(&c_idx) = st.owner.get(&hand.container) else {
+            continue;
+        };
+        if c_idx == FOREIGN_OWNER || c_idx >= st.stack.len() || !crate::is_live_heap(hand.value) {
+            continue;
+        }
+        claim_for_container(st, hand.value, c_idx);
+    }
+}
+
+/// The handles among `handles` that a frame of this thread owns.
+fn owned_by_this_thread(handles: &[i64]) -> HandleSet {
+    STATE.with(|c| match c.try_borrow() {
+        Ok(st) => handles
+            .iter()
+            .copied()
+            .filter(|h| matches!(st.owner.get(h), Some(&idx) if idx != FOREIGN_OWNER))
+            .collect(),
+        Err(_) => HandleSet::default(),
+    })
 }
 
 /// Keep `args` and everything reachable from them alive until the task that
@@ -658,17 +846,22 @@ pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
         }
     }
     if !order.is_empty() {
+        let me = std::thread::current().id();
+        let mine = owned_by_this_thread(&order);
         let mut table = pinned();
+        if !mine.is_empty() {
+            table
+                .flags
+                .entry(me)
+                .or_insert_with(|| MY_MAIL.with(Arc::clone));
+        }
         for &h in &order {
             let fresh = !table.contains_key(&h);
-            table
-                .entry(h)
-                .or_insert(Pin {
-                    count: 0,
-                    orphan: false,
-                    attached: Vec::new(),
-                })
-                .count += 1;
+            let pin = table.entry(h).or_default();
+            pin.count += 1;
+            if pin.owner.is_none() && mine.contains(&h) {
+                pin.owner = Some(me);
+            }
             if fresh {
                 PINNED_ANY.fetch_add(1, Ordering::AcqRel);
             }
@@ -708,6 +901,21 @@ pub(crate) fn unpin_task(pins: &[i64]) {
     }
 }
 
+/// What [`pin_late`] did with a store.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hold {
+    /// No task holds the container: nothing was pinned.
+    NotHeld,
+    /// Pinned on the container's entry; the owner thread's own frames cover the rest.
+    Held,
+    /// A worker's store into a container another thread owns: pinned, and queued for
+    /// that thread to adopt ([`HandOff`]).
+    Queued,
+    /// As `Queued`, but the container's owner already let go of it: what arrived is
+    /// pinned as an orphan and freed with the container by the last unpin.
+    Orphaned,
+}
+
 /// `value` was just stored into `container`: if a task holds `container`, hold
 /// `value` and what it reaches for as long as the container is held.
 ///
@@ -718,17 +926,24 @@ pub(crate) fn unpin_task(pins: &[i64]) {
 /// not know which tasks hold the container, and the last of them to finish is the
 /// one that lets go. A value overwritten or removed later stays held until then.
 ///
+/// `handed` is `Some` when the container belongs to another thread (a worker storing
+/// into a task capture): the allocations of the stored graph this thread owned or
+/// nobody owned. Only those are handed to the owning thread when the pin recorded
+/// one: queued for adoption into the container's frame, or, when that frame is
+/// already gone, pinned as orphans. Allocations that were already foreign on this
+/// thread belong to someone else's frames and are never queued or orphaned.
+///
 /// One check of [`PINNED_ANY`] when no task is running; otherwise one table lookup
 /// per store, and a graph walk only into a pinned container. Lock order: the walk
 /// (handle registry) happens before the table is taken, and the check and the
 /// attach share one critical section, so a task that finishes in between leaves
 /// nothing pinned.
-fn pin_late(container: i64, value: i64) {
+fn pin_late(container: i64, value: i64, handed: Option<&[i64]>) -> Hold {
     if PINNED_ANY.load(Ordering::Acquire) == 0 || (value as u64) < 4096 {
-        return;
+        return Hold::NotHeld;
     }
     if !pinned().contains_key(&container) {
-        return;
+        return Hold::NotHeld;
     }
     let mut seen: HandleSet = HandleSet::default();
     // The container is held already, and holding it from its own attachment would
@@ -748,26 +963,48 @@ fn pin_late(container: i64, value: i64) {
         }
     }
     if order.is_empty() {
-        return;
+        return Hold::NotHeld;
     }
     let mut table = pinned();
     if !table.contains_key(&container) {
-        return; // the last task let go meanwhile: nothing to hold for
+        return Hold::NotHeld; // the last task let go meanwhile: nothing to hold for
     }
     for &h in &order {
         let pin = table.entry(h).or_insert_with(|| {
             PINNED_ANY.fetch_add(1, Ordering::AcqRel);
-            Pin {
-                count: 0,
-                orphan: false,
-                attached: Vec::new(),
-            }
+            Pin::default()
         });
         pin.count += 1;
+    }
+    let (orphan, owner) = match table.get(&container) {
+        Some(pin) => (pin.orphan, pin.owner),
+        None => (false, None),
+    };
+    let mut hold = Hold::Held;
+    if let Some(handed) = handed.filter(|h| !h.is_empty()) {
+        if orphan {
+            for node in handed {
+                if let Some(pin) = table.get_mut(node) {
+                    pin.orphan = true;
+                }
+            }
+            hold = Hold::Orphaned;
+        } else if let Some(thread) = owner.filter(|t| table.flags.contains_key(t)) {
+            table.mail.entry(thread).or_default().push(HandOff {
+                container,
+                value,
+                graph: handed.to_vec(),
+            });
+            if let Some(flag) = table.flags.get(&thread) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            hold = Hold::Queued;
+        }
     }
     if let Some(pin) = table.get_mut(&container) {
         pin.attached.extend(order);
     }
+    hold
 }
 
 /// Pin `args` and everything reachable from them that this thread does not own as
@@ -862,6 +1099,11 @@ pub extern "C" fn echo_runtime_scope_exit(id: i64) {
     let id = id as u32;
     STATE.with(|c| {
         let mut st = c.borrow_mut();
+        // Before the frame frees anything: what a worker stored into one of its
+        // containers is adopted now and released with it.
+        if MY_MAIL.with(|flag| flag.load(Ordering::Relaxed)) {
+            drain_handoffs(&mut st);
+        }
         let Some(frame) = st.stack.pop() else {
             eprintln!("echo: scope_exit with empty stack");
             std::process::exit(1);
@@ -944,6 +1186,40 @@ fn physical_free(handle: i64) {
 }
 
 /// Physical free by kind. Safe only after logical release.
+/// Test-only log of physical frees. A freed address is recycled by whatever another
+/// test allocates next, so `is_live_heap` cannot say "this was freed" reliably while
+/// tests run in parallel; "freed after sequence number N" can.
+#[cfg(test)]
+mod free_log {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{LazyLock, Mutex};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    static FREES: LazyLock<Mutex<HashMap<i64, u64>>> = LazyLock::new(Default::default);
+
+    pub(super) fn record(handle: i64) {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        FREES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(handle, n);
+    }
+
+    /// Take right after allocating the handle you will ask about.
+    pub(super) fn seq() -> u64 {
+        SEQ.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn freed_since(handle: i64, born: u64) -> bool {
+        FREES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&handle)
+            .is_some_and(|&n| n > born)
+    }
+}
+
 fn free_now(handle: i64) {
     if handle == 0 {
         return;
@@ -1006,6 +1282,8 @@ fn free_now(handle: i64) {
         }
     }
     crate::note_heap_free(handle);
+    #[cfg(test)]
+    free_log::record(handle);
     let _ = HEAP_MAGIC; // keep magic used
 }
 
@@ -1019,6 +1297,12 @@ pub fn test_open_scope_count() -> usize {
 #[cfg(test)]
 pub fn test_is_owned(handle: i64) -> bool {
     STATE.with(|c| c.borrow().owner.contains_key(&handle))
+}
+
+/// Test helper: some frame of this thread owns `handle` (not merely marked foreign).
+#[cfg(test)]
+pub fn test_is_frame_owned(handle: i64) -> bool {
+    STATE.with(|c| matches!(c.borrow().owner.get(&handle), Some(&idx) if idx != FOREIGN_OWNER))
 }
 
 /// Test helper: compile-time scope id of the frame that owns `handle`, if any.
@@ -1035,6 +1319,11 @@ pub fn test_owner_scope_id(handle: i64) -> Option<u32> {
 /// Test helper: clear all scope state (tests only).
 #[cfg(test)]
 pub fn test_reset() {
+    {
+        let mut table = pinned();
+        table.mail.remove(&std::thread::current().id());
+        MY_MAIL.with(|flag| flag.store(false, Ordering::SeqCst));
+    }
     STATE.with(|c| {
         let mut st = c.borrow_mut();
         // Free remaining without process exit.
@@ -1826,35 +2115,41 @@ mod tests {
     }
 
     /// What a task body does to a container it captured: store an inline literal
-    /// that holds a value the body built in a loop iteration, then finish. The
-    /// container belongs to the spawner's thread and outlives the task, so what it
-    /// references must too.
-    fn worker_fills(container: i64, pins: &[i64]) -> (i64, i64) {
-        let mut made = (0, 0);
+    /// that holds a value the body built in a loop iteration. `before_finish` runs
+    /// on the worker after the store and before the task is done; `owned` reports
+    /// whether the worker still owns what it handed over.
+    fn worker_store(
+        container: i64,
+        pins: &[i64],
+        before_finish: impl FnOnce() + Send,
+    ) -> (i64, i64, bool, u64) {
         std::thread::scope(|s| {
-            made = s
-                .spawn(|| {
-                    let foreign = pin_foreign_graphs(&[container]);
-                    echo_runtime_scope_enter(0);
-                    echo_runtime_scope_enter(1);
-                    let key = crate::bytes_to_handle(vec![1, 2, 3]);
-                    echo_runtime_scope_register(key);
-                    // An inline literal (`rows[] = [key, tag]`) is never registered.
-                    let literal = echo_runtime_list_new();
-                    unsafe {
-                        crate::echo_runtime_list_push(literal, key);
-                        crate::echo_runtime_list_push(container, literal);
-                    }
-                    echo_runtime_scope_exit(1);
-                    echo_runtime_scope_exit(0);
-                    unpin_foreign(&foreign);
-                    unpin_task(pins);
-                    (literal, key)
-                })
-                .join()
-                .expect("worker");
-        });
-        made
+            s.spawn(|| {
+                let foreign = pin_foreign_graphs(&[container]);
+                let mark = handed_mark();
+                echo_runtime_scope_enter(0);
+                echo_runtime_scope_enter(1);
+                let key = crate::bytes_to_handle(vec![1, 2, 3]);
+                echo_runtime_scope_register(key);
+                // An inline literal (`rows[] = [key, tag]`) is never registered.
+                let literal = echo_runtime_list_new();
+                let born = free_log::seq();
+                unsafe {
+                    crate::echo_runtime_list_push(literal, key);
+                    crate::echo_runtime_list_push(container, literal);
+                }
+                echo_runtime_scope_exit(1);
+                echo_runtime_scope_exit(0);
+                let owned = test_is_frame_owned(key) || test_is_frame_owned(literal);
+                before_finish();
+                unpin_foreign(&foreign);
+                release_handed(mark);
+                unpin_task(pins);
+                (literal, key, owned, born)
+            })
+            .join()
+            .expect("worker")
+        })
     }
 
     /// A worker's store into a captured container: the stored literal and what it
@@ -1867,10 +2162,197 @@ mod tests {
         let container = echo_runtime_list_new();
         echo_runtime_scope_register(container);
         let pins = pin_for_task(&[container]);
-        let (literal, key) = worker_fills(container, &pins);
+        let (literal, key, _, _) = worker_store(container, &pins, || {});
         assert!(crate::is_live_heap(literal), "stored literal freed");
         assert!(crate::is_live_heap(key), "value inside the literal freed");
         echo_runtime_scope_exit(0);
+        test_reset();
+    }
+
+    /// The worker hands what it stored to the thread that owns the container: it no
+    /// longer owns it, and the owner's frame frees it with the container (no leak).
+    #[test]
+    fn worker_store_is_adopted_by_the_container_owner() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let c_born = free_log::seq();
+        let pins = pin_for_task(&[container]);
+        let (literal, key, worker_owns, born) = worker_store(container, &pins, || {});
+        assert!(!worker_owns, "the worker kept ownership of what it stored");
+        assert!(crate::is_live_heap(literal) && crate::is_live_heap(key));
+        echo_runtime_scope_exit(0); // the owner drains its inbox, then frees its frame
+        assert!(
+            free_log::freed_since(container, c_born),
+            "container not freed"
+        );
+        assert!(free_log::freed_since(literal, born), "literal leaked");
+        assert!(free_log::freed_since(key, born), "key leaked");
+        test_reset();
+    }
+
+    /// The owner's frame ends while the worker still runs and has not stored yet:
+    /// the container is an orphan, so what arrives is freed by the last unpin.
+    #[test]
+    fn worker_store_into_an_orphaned_container_is_freed_by_the_last_unpin() {
+        use std::sync::mpsc;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let c_born = free_log::seq();
+        let pins = pin_for_task(&[container]);
+        let (go, wait) = mpsc::channel::<()>();
+        let pins_ref: &[i64] = &pins;
+        let (literal, key, _, born) = std::thread::scope(|s| {
+            let worker = s.spawn(move || {
+                wait.recv().expect("go");
+                worker_store(container, pins_ref, || {})
+            });
+            echo_runtime_scope_exit(0); // the owner is gone; the task still holds the container
+            assert!(crate::is_live_heap(container), "pinned container freed");
+            go.send(()).expect("send");
+            worker.join().expect("worker")
+        });
+        assert!(
+            free_log::freed_since(container, c_born),
+            "orphaned container not freed"
+        );
+        assert!(
+            free_log::freed_since(literal, born),
+            "late literal not freed"
+        );
+        assert!(free_log::freed_since(key, born), "late key not freed");
+        test_reset();
+    }
+
+    /// After handing a value over, the worker's own later code must not adopt it back:
+    /// `$ mine = [key]` registers a list whose descendants are adopted into the
+    /// worker's frame, and that frame ending would free `key` under the spawner's list.
+    #[test]
+    fn handed_values_are_not_adopted_back_by_the_worker() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let c_born = free_log::seq();
+        let pins = pin_for_task(&[container]);
+        let (literal, key, born) = std::thread::scope(|s| {
+            s.spawn(|| {
+                let foreign = pin_foreign_graphs(&[container]);
+                let mark = handed_mark();
+                echo_runtime_scope_enter(0);
+                echo_runtime_scope_enter(1);
+                let key = crate::bytes_to_handle(vec![9, 9]);
+                echo_runtime_scope_register(key);
+                let literal = echo_runtime_list_new();
+                let born = free_log::seq();
+                unsafe {
+                    crate::echo_runtime_list_push(literal, key);
+                    crate::echo_runtime_list_push(container, literal);
+                }
+                // The body goes on using what it built.
+                let mine = echo_runtime_list_new();
+                unsafe { crate::echo_runtime_list_push(mine, literal) };
+                echo_runtime_scope_register(mine);
+                assert!(
+                    !test_is_frame_owned(literal) && !test_is_frame_owned(key),
+                    "a later register adopted a handed value back"
+                );
+                echo_runtime_scope_exit(1);
+                echo_runtime_scope_exit(0);
+                unpin_foreign(&foreign);
+                release_handed(mark);
+                unpin_task(&pins);
+                (literal, key, born)
+            })
+            .join()
+            .expect("worker")
+        });
+        assert!(
+            !free_log::freed_since(literal, born) && !free_log::freed_since(key, born),
+            "the worker's frames freed what the spawner's container still holds"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(free_log::freed_since(container, c_born));
+        assert!(free_log::freed_since(literal, born), "literal leaked");
+        assert!(free_log::freed_since(key, born), "key leaked");
+        test_reset();
+    }
+
+    /// An orphaned container does not make the worker's stores of someone else's value
+    /// orphans: `g` belongs to a frame that is still open and must outlive the task.
+    #[test]
+    fn storing_a_live_frames_value_into_an_orphaned_container_does_not_orphan_it() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let g = echo_runtime_list_new();
+        echo_runtime_scope_register(g);
+        let g_born = free_log::seq();
+        echo_runtime_scope_enter(1);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let pins = pin_for_task(&[container, g]);
+        echo_runtime_scope_exit(1); // the container's frame ends; the task still holds it
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let foreign = pin_foreign_graphs(&[container, g]);
+                let mark = handed_mark();
+                echo_runtime_scope_enter(0);
+                unsafe { crate::echo_runtime_list_push(container, g) };
+                echo_runtime_scope_exit(0);
+                unpin_foreign(&foreign);
+                release_handed(mark);
+                unpin_task(&pins);
+            })
+            .join()
+            .expect("worker");
+        });
+        assert!(
+            !free_log::freed_since(g, g_born),
+            "a value an open frame owns was freed by the last unpin"
+        );
+        echo_runtime_scope_exit(0);
+        assert!(free_log::freed_since(g, g_born), "g leaked");
+        test_reset();
+    }
+
+    /// A hand-off still waiting when the owner's frame ends is adopted into that frame,
+    /// released with it, and freed once the task lets go.
+    #[test]
+    fn pending_handoff_is_released_with_the_owners_exit() {
+        use std::sync::mpsc;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let container = echo_runtime_list_new();
+        echo_runtime_scope_register(container);
+        let c_born = free_log::seq();
+        let pins = pin_for_task(&[container]);
+        let (stored, stored_rx) = mpsc::channel::<()>();
+        let (finish, finish_rx) = mpsc::channel::<()>();
+        let pins_ref: &[i64] = &pins;
+        let (literal, key, _, born) = std::thread::scope(|s| {
+            let worker = s.spawn(move || {
+                worker_store(container, pins_ref, move || {
+                    stored.send(()).expect("stored");
+                    finish_rx.recv().expect("finish");
+                })
+            });
+            stored_rx.recv().expect("stored");
+            echo_runtime_scope_exit(0); // adopts the pending store, then releases it
+            finish.send(()).expect("finish");
+            worker.join().expect("worker")
+        });
+        assert!(
+            free_log::freed_since(container, c_born),
+            "container not freed"
+        );
+        assert!(
+            free_log::freed_since(literal, born),
+            "pending literal leaked"
+        );
+        assert!(free_log::freed_since(key, born), "pending key leaked");
         test_reset();
     }
 
