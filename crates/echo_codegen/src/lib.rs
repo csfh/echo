@@ -7129,8 +7129,15 @@ mod llvm_opt_tests {
 
     #[test]
     fn oz_pipeline_is_not_o2_alias_in_config() {
-        assert_eq!(OptLevel::Oz.pass_pipeline(), Some("default<Oz>"));
+        assert!(OptLevel::Oz.marks_minsize());
+        assert!(!OptLevel::O2.marks_minsize());
         assert_ne!(OptLevel::Oz.as_str(), OptLevel::O2.as_str());
+        let prog = prog_with_call();
+        let o2 = emit_llvm_with(&prog, OptLevel::O2);
+        let oz = emit_llvm_with(&prog, OptLevel::Oz);
+        assert!(oz.ir.contains("minsize"), "Oz IR must carry minsize");
+        assert!(oz.ir.contains("optsize"), "Oz IR must carry optsize");
+        assert!(!o2.ir.contains("minsize"), "O2 IR must not carry minsize");
     }
 
     #[test]
