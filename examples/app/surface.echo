@@ -164,10 +164,10 @@ $ kind = classify(sum)
 ~ ctr = counter {
     n: 0
 }
-$ v = ctr.inc()
-$ v2 = ctr.value()
+$ c2 = ctr.inc()
+$ v2 = c2.value()
 $ b = ctr.bump()
-$ s = add(v, hex)
+$ s = add(v2, hex)
 
 ; --- multi-file % user + @ user ---
 ~ ada = user.user {
