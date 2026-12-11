@@ -220,13 +220,15 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   callee allocates and pushes into a receiver the caller owns therefore outlives
   the callee's frame, and so does a key a loop iteration created and stored
   inside such an entry. A value stored into a foreign (task-captured) container
-  is pinned: everything reachable from it that a frame of the worker owns is marked
-  foreign, so it outlives every frame of the worker and is leaked rather than freed.
-  This includes an unowned inline literal (`rows[] = [key, tag]`) and what it holds
-  from *any* of the worker's frames: the literal has no owner to carry the walk, but
-  the `key` it references is freed with the iteration that built it unless the walk
-  reaches it (e26 `run/task/016`). An unowned container is skipped; registering it
-  later adopts what it holds.
+  is handed to the thread that owns the container ([Hand-offs](#hand-offs)); when
+  no owner is recorded it is pinned instead: everything reachable from it that a
+  frame of the worker owns is marked foreign, so it outlives every frame of the
+  worker and is leaked rather than freed. Either way the walk covers an unowned
+  inline literal (`rows[] = [key, tag]`) and what it holds from *any* of the
+  worker's frames: the literal has no owner to carry the walk, but the `key` it
+  references is freed with the iteration that built it unless the walk reaches it
+  (e26 `run/task/016`). An unowned container is skipped; registering it later
+  adopts what it holds.
 - **Adoption on register.** `echo_runtime_scope_register(root)` also owns every
   *unowned* managed allocation reachable from `root` (stopping at anything that
   already has an owner). Nested literals (`bag { items: [] }`) and natives that
@@ -274,6 +276,31 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   captured arguments and everything reachable from them as *foreign* for the run:
   no frame of the worker adopts, moves or frees them (a walk with its own visited
   set, so it never writes the spawner's headers).
+- **Hand-offs.** [ADR 0019](adr/0019-cross-thread-store-handoff.md). A worker's store
+  into a container another thread owns is not leaked: `pin_for_task` records the
+  thread that owns each handle it pins, and `store_barrier` (via `pin_late`, which
+  already pins the stored graph on the container's entry) queues a `HandOff` for that
+  thread and sets its flag. What is handed is `handed_graph`: the allocations of the
+  stored graph that a frame of the worker owns or nobody owns, stopping at ones already
+  foreign (another thread's frames own those: they are never queued or orphaned). On
+  the worker they are marked foreign and remembered (`hand_over`), so no frame frees
+  them and a later `scope_register` cannot adopt them back; `release_handed` clears the
+  marks when the task body is done, before its last unpin (nothing is freed earlier,
+  because the container's pins hold them). The owner drains at the start of `scope_exit`
+  (`drain_handoffs`): the graph is claimed into the container's frame
+  (`claim_for_container`) and released with it, so it is freed with that frame, the
+  same lifetime a store made on the owner's own thread gets. A server whose table lives
+  in its top-level frame therefore still holds what its tasks stored until that frame
+  ends. Pending hand-offs live in the pin table under its lock: a store into a container
+  whose owner already released it is pinned as an orphan straight away, and
+  `pinned_orphan` converts the hand-offs still waiting for a container into orphans, so
+  they are freed by the last unpin. A container with no recorded owner (no frame of the
+  pinning thread owned it) falls back to `pin_graph_foreign`: leaked, as before. A
+  container released through `scope_release` after its last unpin but before a drain
+  leaves a stale hand-off; a recycled address could then adopt that value into an
+  unrelated frame (known, not fixed). The drain check is one thread-local atomic load
+  per `scope_exit` (the full allocation life measures 62 ns before and 64-68 ns after,
+  `alloc_cost_breakdown`).
 - **Graph epochs are global and atomic.** Walks mark `HeapHeader::promotion_epoch`
   to avoid revisiting nodes. A walk on one thread can cross values another thread
   also walks, so epochs come from one global counter and the mark is one atomic
@@ -312,10 +339,11 @@ promoted into the first block's scope, which had already exited
 - Interleaved walks on different threads over the same shared graph can still
   re-visit a node (each walk's mark may be overwritten by the other's epoch); this
   costs work, never correctness.
-- A worker-local value stored into a captured container is leaked (pinned), not
-  freed.
 - Allocations made on another thread are unowned from this thread's point of
-  view (the scope state is thread-local).
+  view (the scope state is thread-local). A worker's *stores* into a captured
+  container are handled ([Hand-offs](#hand-offs)); task return values and other
+  cross-thread paths are not. An owner thread that exits with hand-offs pending
+  leaks them.
 
 ### Handles and the registry (values are untyped `i64`)
 

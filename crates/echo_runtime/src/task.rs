@@ -440,6 +440,7 @@ pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
     // values: pin what it captured so its frames never adopt or free them.
     let argc = usize::from(inner.argc).min(MAX_TASK_ARGS);
     let pinned = crate::scope::pin_foreign_graphs(&inner.args[..argc]);
+    let handed = crate::scope::handed_mark();
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if inner.shape == 1 || inner.shape == 2 {
             invoke_wide(inner.entry, inner.argc, &inner.args)
@@ -451,6 +452,7 @@ pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
         Err(_) => TaskState::Failed,
     };
     crate::scope::unpin_foreign(&pinned);
+    crate::scope::release_handed(handed);
     // The body is done: release what the spawner's side kept alive for it.
     crate::scope::unpin_task(&inner.pins);
     {
