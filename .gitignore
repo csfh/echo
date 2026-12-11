@@ -6,6 +6,7 @@
 # --- Echo toolchain local state ---
 .xo/
 /test-results/
+/.worktrees/
 
 # --- OS / editor ---
 .DS_Store
@@ -24,6 +25,8 @@ Thumbs.db
 !.env.example
 *.pem
 *.key
+# Localhost-only TLS test fixtures for echo26 and echo_runtime tests.
+!echo26/run/tls/certs/*.pem
 
 # --- Coverage / profiling ---
 coverage/
