@@ -3,7 +3,7 @@
 //! Locals and params become versioned names `base@ver`. Uses of `Name` are
 //! rewritten to the dominating definition. [`MirOp::Phi`] sits at block starts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::cfg::{BlockId, MirCfg, MirOp, Terminator};
 use crate::{CallTarget, MirExpr, StrPart};
@@ -28,8 +28,9 @@ pub fn construct_ssa(mut cfg: MirCfg, params: &[String]) -> MirCfg {
     let df = dominance_frontiers(&preds, &idom, &reachable);
     let dom_children = dom_tree_children(n, &idom, cfg.entry);
 
-    // base name → blocks that assign it
-    let mut def_blocks: HashMap<String, HashSet<BlockId>> = HashMap::new();
+    // base name → blocks that assign it. Ordered maps: phi placement order is
+    // emitted IR order, and the compiler's output must be reproducible.
+    let mut def_blocks: BTreeMap<String, BTreeSet<BlockId>> = BTreeMap::new();
     for p in params {
         def_blocks.entry(p.clone()).or_default().insert(cfg.entry);
     }

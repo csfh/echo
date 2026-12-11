@@ -11,7 +11,7 @@ use echo_ast::BinaryOp;
 use crate::{MirExpr, MirPrim, MirRetShape, MirStmt};
 
 /// Opaque basic-block identity within one function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub u32);
 
 /// Side-effecting ops that do not transfer control.
