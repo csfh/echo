@@ -81,8 +81,9 @@ run_quiet() {
   if "$@" >"$output" 2>&1; then
     rm -f "$output"
     return 0
+  else
+    status=$?
   fi
-  status=$?
   replay_failure_output "$output"
   return "$status"
 }
