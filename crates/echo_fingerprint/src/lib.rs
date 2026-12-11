@@ -35,7 +35,7 @@ pub const HIR_SCHEMA_VERSION: u32 = 4; // HirExprKind::Range
 pub const MIR_LOWERER_VERSION: u32 = 37; // a type arm types its scrutinee for call-site parameter inference
 pub const MIR_SCHEMA_VERSION: u32 = 7; // MirExpr::BytesInterp
 /// Bumped when LLVM emission / opt / cache-key participation changes.
-pub const CODEGEN_VERSION: u32 = 27; // phi edges name each MIR block's exit LLVM block (indirect call in a loop)
+pub const CODEGEN_VERSION: u32 = 28; // Oz uses default<O2> with minsize/optsize function attributes (LLVM 22/23)
 pub const CODEGEN_SCHEMA_VERSION: u32 = 1;
 /// Bumped when the symbol surface the emitted IR targets changes (new symbol, changed arity,
 /// deep eq / identity eq / locator heap). Runtime behavior alone does not need it:

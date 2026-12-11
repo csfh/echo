@@ -14,7 +14,7 @@ Codegen to LLVM IR, optimization levels, and native linking.
 |-------|-----|
 | **MIR** | CFG, SSA, representation analysis, local simplify, escape analysis / `NoEscape` box elision — language + runtime ABI form (see [`mir.md`](mir.md)). |
 | **Codegen** | Faithful SSA → LLVM; native scalars; thin `echo_runtime_*` only where required. Shared `OptLevel` type. |
-| **LLVM mid-end** | `default<On>` for `n ∈ {1,2,3,z}`: constprop, GVN, LICM, loop opts, DCE, instcombine, size/speed pipelines. **Same policy for JIT and AOT.** |
+| **LLVM mid-end** | `default<O1>`…`default<O3>` (and `default<O2>` + `minsize`/`optsize` for `-Oz`): constprop, GVN, LICM, loop opts, DCE, instcombine, size/speed pipelines. **Same policy for JIT and AOT.** |
 | **clang / MCJIT** | Object emission and execution — **not** a second mid-end when IR is already optimized. |
 
 Verify after emit and after opt. Do not weaken MIR to invent residual work for tests.
@@ -27,7 +27,7 @@ Verify after emit and after opt. Do not weaken MIR to invent residual work for t
 | `-O1` | `O1` | `default<O1>` | |
 | `-O2` | `O2` | `default<O2>` | |
 | `-O3` | `O3` | `default<O3>` | |
-| `-Oz` | `Oz` | `default<Oz>` | Size-oriented; **not** an alias of `O2`/`O3` |
+| `-Oz` | `Oz` | `default<O2>` + `minsize`/`optsize` | Size-oriented (LLVM 22 & 23 compatible); **not** an alias of `O2`/`O3` |
 
 Shared type: `echo_codegen::OptLevel` (re-exported from `echo_pipeline`). Hosts
 must not invent a second opt enum.

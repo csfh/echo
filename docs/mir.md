@@ -44,7 +44,7 @@ optimization is **LLVM’s** job (`default<On>`).
 | Local simplify (redundant box/unbox, trivial copies) | Induction / loop opts |
 | **Escape analysis** + **`NoEscape` scalar box elision** (runtime ABI) | General DCE and mid-end |
 | **Scope-owned memory** (promote / demote / release on scope-exit edges) — ADR 0016; **graph promote** + immediate free | N/A (language dispose is not LLVM free) |
-| Language-shaped lowering (list get → runtime, …) | `default<O1>`…`default<Oz>` |
+| Language-shaped lowering (list get → runtime, …) | `default<O1>`…`default<O3>` (`default<O2>` + `minsize`/`optsize` for `-Oz`) |
 
 **Do not** re-add MIR passes that only reimplement LLVM (constprop, GVN, LICM,
 IV, BCE, …) unless IR/benchmarks prove an Echo/ABI barrier LLVM cannot see.

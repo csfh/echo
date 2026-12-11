@@ -4,6 +4,7 @@
 //! MCJIT). Passes run via inkwell's new pass manager (`default<On>`).
 
 use inkwell::OptimizationLevel;
+use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
@@ -17,7 +18,7 @@ pub enum OptLevel {
     O1,
     O2,
     O3,
-    /// Size-oriented pipeline (`default<Oz>`).
+    /// Size-oriented pipeline (`default<O2>` with `minsize` + `optsize` on defined functions).
     Oz,
 }
 
@@ -55,15 +56,25 @@ impl OptLevel {
     }
 
     /// New-PM pipeline string, or `None` for O0 (skip `run_passes`).
+    ///
+    /// LLVM 23 removed the `default<Oz>` pipeline string in favor of `default<O2>`
+    /// combined with the `minsize` (and `optsize`) function attributes, which works on
+    /// both LLVM 22 and LLVM 23.
     #[must_use]
     pub fn pass_pipeline(self) -> Option<&'static str> {
         match self {
             Self::O0 => None,
             Self::O1 => Some("default<O1>"),
-            Self::O2 => Some("default<O2>"),
+            Self::O2 | Self::Oz => Some("default<O2>"),
             Self::O3 => Some("default<O3>"),
-            Self::Oz => Some("default<Oz>"),
         }
+    }
+
+    /// True when defined functions should be marked `minsize` + `optsize` before running
+    /// the pass pipeline (`-Oz`).
+    #[must_use]
+    pub fn marks_minsize(self) -> bool {
+        matches!(self, Self::Oz)
     }
 
     /// Codegen opt for target machine construction.
@@ -145,6 +156,18 @@ pub fn optimize_module(module: &Module<'_>, opt: OptLevel) -> Result<(), String>
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
 
+    if opt.marks_minsize() {
+        let ctx = module.get_context();
+        let minsize = ctx.create_enum_attribute(Attribute::get_named_enum_kind_id("minsize"), 0);
+        let optsize = ctx.create_enum_attribute(Attribute::get_named_enum_kind_id("optsize"), 0);
+        for func in module.get_functions() {
+            if func.count_basic_blocks() > 0 {
+                func.add_attribute(AttributeLoc::Function, minsize);
+                func.add_attribute(AttributeLoc::Function, optsize);
+            }
+        }
+    }
+
     let options = PassBuilderOptions::create();
     options.set_verify_each(false);
     module
@@ -211,10 +234,13 @@ mod tests {
         assert_eq!(OptLevel::O1.pass_pipeline(), Some("default<O1>"));
         assert_eq!(OptLevel::O2.pass_pipeline(), Some("default<O2>"));
         assert_eq!(OptLevel::O3.pass_pipeline(), Some("default<O3>"));
-        assert_eq!(OptLevel::Oz.pass_pipeline(), Some("default<Oz>"));
-        // Oz must not alias a speed level in the pass pipeline string.
-        assert_ne!(OptLevel::Oz.pass_pipeline(), OptLevel::O2.pass_pipeline());
-        assert_ne!(OptLevel::Oz.pass_pipeline(), OptLevel::O3.pass_pipeline());
+        assert_eq!(OptLevel::Oz.pass_pipeline(), Some("default<O2>"));
+        // Oz distinguishes itself from speed levels via minsize/optsize attributes.
+        assert!(OptLevel::Oz.marks_minsize());
+        assert!(!OptLevel::O0.marks_minsize());
+        assert!(!OptLevel::O1.marks_minsize());
+        assert!(!OptLevel::O2.marks_minsize());
+        assert!(!OptLevel::O3.marks_minsize());
     }
 
     #[test]
