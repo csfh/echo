@@ -66,9 +66,7 @@ impl ValueClass {
             HirExprKind::StructLit { .. } => Self::RefValue,
             HirExprKind::List(_) => Self::RefValue,
             HirExprKind::Name(n) if name_is_struct(n) || name_is_list(n) => Self::RefValue,
-            HirExprKind::Group(inner) => {
-                Self::from_hir_expr(inner, name_is_struct, name_is_list)
-            }
+            HirExprKind::Group(inner) => Self::from_hir_expr(inner, name_is_struct, name_is_list),
             _ => Self::StaticValue,
         }
     }

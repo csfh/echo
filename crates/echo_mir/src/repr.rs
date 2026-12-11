@@ -919,7 +919,7 @@ fn rpo(cfg: &MirCfg) -> Vec<BlockId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{construct_ssa, structured_to_cfg, MirRetShape, MirStmt};
+    use crate::{MirRetShape, MirStmt, construct_ssa, structured_to_cfg};
 
     fn ssa_of(stmts: Vec<MirStmt>) -> (MirCfg, HashMap<String, MirRepr>) {
         let cfg = structured_to_cfg(&stmts, MirRetShape::Plain);

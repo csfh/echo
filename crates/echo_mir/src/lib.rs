@@ -14,12 +14,12 @@ mod ssa;
 mod value_class;
 
 pub use cfg::{
-    match_payload_names, structured_to_cfg, structured_to_cfg_with_fallthrough, BlockId, MirBlock,
-    MirCfg, MirOp, Terminator,
+    BlockId, MirBlock, MirCfg, MirOp, Terminator, match_payload_names, structured_to_cfg,
+    structured_to_cfg_with_fallthrough,
 };
-pub use escape::{analyze_escapes, EscapeClass};
-pub use lifetime::{expr_is_fresh_alloc, expr_is_managed, inject_lifetime, ROOT_SCOPE};
-pub use repr::{analyze_reprs, MirRepr};
+pub use escape::{EscapeClass, analyze_escapes};
+pub use lifetime::{ROOT_SCOPE, expr_is_fresh_alloc, expr_is_managed, inject_lifetime};
+pub use repr::{MirRepr, analyze_reprs};
 pub use simplify::simplify_local;
 pub use ssa::construct_ssa;
 pub use value_class::ValueClass;
@@ -1298,7 +1298,9 @@ fn seed_local_struct_flow(
                                 HirExprKind::Name(n) => Some(n.clone()),
                                 _ => None,
                             };
-                            let prev = key.as_ref().map(|n| type_env.insert(n.clone(), name.clone()));
+                            let prev = key
+                                .as_ref()
+                                .map(|n| type_env.insert(n.clone(), name.clone()));
                             seed_local_struct_flow(body, methods, fields, field_types, type_env);
                             if let (Some(n), Some(prev)) = (key, prev) {
                                 match prev {
@@ -1350,8 +1352,12 @@ fn collect_calls_in_stmts(
     methods: &GraphMethods,
     resolve_callee: &dyn Fn(&Path, &str, &HashMap<String, String>) -> Option<String>,
     candidates: &mut HashMap<String, Vec<HashSet<String>>>,
-    record_call: impl Fn(&mut HashMap<String, Vec<HashSet<String>>>, &str, &[HirExpr], &HashMap<String, String>)
-        + Copy,
+    record_call: impl Fn(
+        &mut HashMap<String, Vec<HashSet<String>>>,
+        &str,
+        &[HirExpr],
+        &HashMap<String, String>,
+    ) + Copy,
 ) {
     for s in stmts {
         match s {
@@ -1582,8 +1588,12 @@ fn collect_calls_in_expr(
     methods: &GraphMethods,
     resolve_callee: &dyn Fn(&Path, &str, &HashMap<String, String>) -> Option<String>,
     candidates: &mut HashMap<String, Vec<HashSet<String>>>,
-    record_call: impl Fn(&mut HashMap<String, Vec<HashSet<String>>>, &str, &[HirExpr], &HashMap<String, String>)
-        + Copy,
+    record_call: impl Fn(
+        &mut HashMap<String, Vec<HashSet<String>>>,
+        &str,
+        &[HirExpr],
+        &HashMap<String, String>,
+    ) + Copy,
 ) {
     match &e.kind {
         HirExprKind::Call { symbol, args } => {
@@ -3985,25 +3995,13 @@ fn fold_hir_const(e: &HirExpr, env: &HashMap<String, ConstValue>) -> Option<Cons
                 ) => Some(ConstValue::Bool(!const_struct_fields_eq(&a, &b))),
                 (
                     BinaryOp::Eq | BinaryOp::EqEqEq,
-                    ConstValue::Range {
-                        start: a0,
-                        end: a1,
-                    },
-                    ConstValue::Range {
-                        start: b0,
-                        end: b1,
-                    },
+                    ConstValue::Range { start: a0, end: a1 },
+                    ConstValue::Range { start: b0, end: b1 },
                 ) => Some(ConstValue::Bool(a0 == b0 && a1 == b1)),
                 (
                     BinaryOp::NotEq | BinaryOp::NotEqEq,
-                    ConstValue::Range {
-                        start: a0,
-                        end: a1,
-                    },
-                    ConstValue::Range {
-                        start: b0,
-                        end: b1,
-                    },
+                    ConstValue::Range { start: a0, end: a1 },
+                    ConstValue::Range { start: b0, end: b1 },
                 ) => Some(ConstValue::Bool(a0 != b0 || a1 != b1)),
                 _ => None,
             }
@@ -4086,10 +4084,8 @@ fn fill_const_struct_defaults(
                             continue;
                         };
                         if let Some(dv) = fold_hir_const(def, env) {
-                            fields.push((
-                                fname.clone(),
-                                fill_const_struct_defaults(dv, shapes, env),
-                            ));
+                            fields
+                                .push((fname.clone(), fill_const_struct_defaults(dv, shapes, env)));
                         }
                     }
                 }
@@ -4409,9 +4405,11 @@ mod tests {
                     .copied()
                     .collect();
                 assert_eq!(lit, b"ab", "PRE should bake, got {parts:?}");
-                assert!(parts
-                    .iter()
-                    .any(|p| matches!(p, StrPart::Name(n) if n == "n")));
+                assert!(
+                    parts
+                        .iter()
+                        .any(|p| matches!(p, StrPart::Name(n) if n == "n"))
+                );
             }
             other => panic!("expected BytesInterp, got {other:?}"),
         }
@@ -4634,9 +4632,11 @@ mod tests {
                         .any(|w| w == b"title=surface"),
                     "expected TITLE folded into lit, got {parts:?}"
                 );
-                assert!(parts
-                    .iter()
-                    .any(|p| matches!(p, StrPart::Name(n) if n == "sum")));
+                assert!(
+                    parts
+                        .iter()
+                        .any(|p| matches!(p, StrPart::Name(n) if n == "sum"))
+                );
             }
             other => panic!("expected StringInterp, got {other:?}"),
         }
@@ -4707,9 +4707,11 @@ mod tests {
                     lit.windows(b"http://".len()).any(|w| w == b"http://"),
                     "SCHEME should bake, got {parts:?}"
                 );
-                assert!(parts
-                    .iter()
-                    .any(|p| matches!(p, StrPart::Name(n) if n == "host")));
+                assert!(
+                    parts
+                        .iter()
+                        .any(|p| matches!(p, StrPart::Name(n) if n == "host"))
+                );
             }
             other => panic!("expected LocatorInterp, got {other:?}"),
         }

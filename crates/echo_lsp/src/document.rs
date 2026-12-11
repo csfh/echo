@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::position::{position_to_byte, Position};
+use crate::position::{Position, position_to_byte};
 
 /// One open text document (LSP `TextDocumentItem` subset).
 #[derive(Debug, Clone)]
@@ -77,9 +77,8 @@ impl DocumentStore {
                     let end_b = position_to_byte(&doc.text, end) as usize;
                     let start_b = start_b.min(doc.text.len());
                     let end_b = end_b.min(doc.text.len()).max(start_b);
-                    let mut next = String::with_capacity(
-                        doc.text.len() - (end_b - start_b) + ch.text.len(),
-                    );
+                    let mut next =
+                        String::with_capacity(doc.text.len() - (end_b - start_b) + ch.text.len());
                     next.push_str(&doc.text[..start_b]);
                     next.push_str(&ch.text);
                     next.push_str(&doc.text[end_b..]);
@@ -210,14 +209,9 @@ pub fn path_to_uri(path: &Path) -> String {
     out.push_str("file://");
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'/'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             // Keep colon for Windows drive letters after absolute form if any.
             b':' => out.push(':'),
             _ => {

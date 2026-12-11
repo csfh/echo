@@ -329,8 +329,7 @@ fn collect_stmt_facts(stmts: &[HirStmt], model: &mut SemanticModel, scope: u32) 
                 let sid = model.alloc_scope();
                 collect_stmt_facts(body, model, sid);
             }
-            HirStmt::TaskSpawn { bind, span, .. }
-            | HirStmt::TaskSpawnFn { bind, span, .. } => {
+            HirStmt::TaskSpawn { bind, span, .. } | HirStmt::TaskSpawnFn { bind, span, .. } => {
                 if let Some(name) = bind {
                     model.introduce_in_scope(
                         name.clone(),
@@ -506,9 +505,7 @@ pub fn compile_to_llvm_with(entry: &Path, opts: &AnalyzeOptions, opt: OptLevel) 
 /// so opt levels never collide and keys stay explicit for cache doctor/debug.
 fn codegen_ir_cache_key(product: &AnalysisProduct, opt: OptLevel) -> echo_cache::PhaseCacheKey {
     use echo_cache::PhaseCacheKey;
-    use echo_fingerprint::{
-        ArtifactPhase, Fingerprint, RUNTIME_ABI_VERSION, phase_fingerprint,
-    };
+    use echo_fingerprint::{ArtifactPhase, Fingerprint, RUNTIME_ABI_VERSION, phase_fingerprint};
 
     let mut buf = Vec::new();
     let mut paths: Vec<_> = product.modules.iter().map(|m| m.path.clone()).collect();
@@ -683,7 +680,10 @@ $ f = maybe
 ",
         );
         assert!(matched.contains("call i128"), "tagged call:\n{matched}");
-        assert!(matched.contains("fn.plain"), "shape check missing:\n{matched}");
+        assert!(
+            matched.contains("fn.plain"),
+            "shape check missing:\n{matched}"
+        );
         assert!(
             matched.contains("returns a plain value"),
             "abort message missing:\n{matched}"
@@ -737,7 +737,11 @@ $ run = (f) {
             "{:?}",
             comp.diagnostics.items()
         );
-        assert!(comp.ir.contains("fn.join"), "expected an indirect call:\n{}", comp.ir);
+        assert!(
+            comp.ir.contains("fn.join"),
+            "expected an indirect call:\n{}",
+            comp.ir
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1238,14 +1242,10 @@ $ add1 = (a) {
                 walk(&f.body, &mut saw_map_seed, &mut saw_ht_seed_as_match);
             }
         }
-        assert!(
-            saw_map_seed,
-            "expected match on map.seed in map.echo suite"
-        );
+        assert!(saw_map_seed, "expected match on map.seed in map.echo suite");
         assert!(
             !saw_ht_seed_as_match,
             "make().seed must not resolve to hash_table.seed"
         );
     }
 }
-

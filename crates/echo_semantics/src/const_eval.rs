@@ -66,9 +66,7 @@ impl ConstValue {
                 .iter()
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.clone())
-                .ok_or_else(|| {
-                    ConstError::new(format!("no field `{name}` on `#` const struct"))
-                }),
+                .ok_or_else(|| ConstError::new(format!("no field `{name}` on `#` const struct"))),
             _ => Err(ConstError::new(
                 "field access in `#` const requires a struct",
             )),
@@ -378,16 +376,12 @@ fn eval_binop(op: BinaryOp, l: ConstValue, r: ConstValue) -> Result<ConstValue, 
         }
         (Eq, ConstValue::List(a), ConstValue::List(b)) => Ok(ConstValue::Bool(a == b)),
         (NotEq, ConstValue::List(a), ConstValue::List(b)) => Ok(ConstValue::Bool(a != b)),
-        (
-            Eq,
-            ConstValue::Struct { fields: a, .. },
-            ConstValue::Struct { fields: b, .. },
-        ) => Ok(ConstValue::Bool(struct_fields_eq(&a, &b))),
-        (
-            NotEq,
-            ConstValue::Struct { fields: a, .. },
-            ConstValue::Struct { fields: b, .. },
-        ) => Ok(ConstValue::Bool(!struct_fields_eq(&a, &b))),
+        (Eq, ConstValue::Struct { fields: a, .. }, ConstValue::Struct { fields: b, .. }) => {
+            Ok(ConstValue::Bool(struct_fields_eq(&a, &b)))
+        }
+        (NotEq, ConstValue::Struct { fields: a, .. }, ConstValue::Struct { fields: b, .. }) => {
+            Ok(ConstValue::Bool(!struct_fields_eq(&a, &b)))
+        }
         (
             Eq | EqEqEq,
             ConstValue::Range { start: a0, end: a1 },
@@ -838,10 +832,7 @@ mod tests {
 
     fn object(fields: Vec<(&str, Expr)>) -> Expr {
         Expr::Object {
-            fields: fields
-                .into_iter()
-                .map(|(k, v)| (ident(k), v))
-                .collect(),
+            fields: fields.into_iter().map(|(k, v)| (ident(k), v)).collect(),
             span: dummy_span(),
         }
     }
@@ -849,10 +840,7 @@ mod tests {
     fn struct_lit(ty: &str, fields: Vec<(&str, Expr)>) -> Expr {
         Expr::StructLit {
             path: vec![ident(ty)],
-            fields: fields
-                .into_iter()
-                .map(|(k, v)| (ident(k), v))
-                .collect(),
+            fields: fields.into_iter().map(|(k, v)| (ident(k), v)).collect(),
             span: dummy_span(),
         }
     }
@@ -860,8 +848,11 @@ mod tests {
     #[test]
     fn anon_struct_lit() {
         assert_eq!(
-            eval_const_expr(&object(vec![("x", num("1")), ("y", num("2"))]), &HashMap::new())
-                .unwrap(),
+            eval_const_expr(
+                &object(vec![("x", num("1")), ("y", num("2"))]),
+                &HashMap::new()
+            )
+            .unwrap(),
             ConstValue::Struct {
                 name: String::new(),
                 fields: vec![
@@ -877,8 +868,11 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("X".into(), ConstValue::Int(3));
         assert_eq!(
-            eval_const_expr(&struct_lit("point", vec![("x", name("X")), ("y", num("4"))]), &env)
-                .unwrap(),
+            eval_const_expr(
+                &struct_lit("point", vec![("x", name("X")), ("y", num("4"))]),
+                &env
+            )
+            .unwrap(),
             ConstValue::Struct {
                 name: "point".into(),
                 fields: vec![

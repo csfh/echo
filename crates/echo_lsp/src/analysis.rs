@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use echo_diagnostics::Severity;
-use echo_pipeline::{analyze, AnalyzeOptions};
+use echo_pipeline::{AnalyzeOptions, analyze};
 
 use crate::document::{path_to_uri, paths_equal};
-use crate::position::{byte_to_position, Position};
+use crate::position::{Position, byte_to_position};
 
 /// LSP diagnostic severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +176,9 @@ mod tests {
         fs::write(&src, "$ x = 1\n").unwrap();
         let diags = analyze_buffer(&src, "$ x = 1\n$ x = 2\n", false);
         assert!(
-            diags.iter().any(|d| d.code.as_deref() == Some("sem-shadow")),
+            diags
+                .iter()
+                .any(|d| d.code.as_deref() == Some("sem-shadow")),
             "{diags:?}"
         );
         let _ = fs::remove_dir_all(&root);

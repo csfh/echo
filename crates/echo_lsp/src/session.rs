@@ -5,26 +5,37 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::LspSeverity;
 use crate::analysis::analyze_path;
 use crate::document::{
-    diagnostic_matches_doc, uri_to_path, ContentChange, DocumentStore, OpenDocument,
+    ContentChange, DocumentStore, OpenDocument, diagnostic_matches_doc, uri_to_path,
 };
 use crate::features::{
-    analysis_product, completion, definition, document_symbols, format_edits, hover, module_for_path,
-    references, rename, semantic_tokens_with_ast, signature_help, workspace_symbols, Location,
-    LspRange, RenameResult, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    Location, LspRange, RenameResult, SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES,
+    analysis_product, completion, definition, document_symbols, format_edits, hover,
+    module_for_path, references, rename, semantic_tokens_with_ast, signature_help,
+    workspace_symbols,
 };
 use crate::position::Position;
-use crate::LspSeverity;
 
 /// One outbound JSON-RPC message (response, error, or notification).
 #[derive(Debug, Clone)]
 pub enum Outgoing {
-    Response { id: Value, result: Value },
-    Error { id: Value, code: i32, message: String },
-    Notification { method: String, params: Value },
+    Response {
+        id: Value,
+        result: Value,
+    },
+    Error {
+        id: Value,
+        code: i32,
+        message: String,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
 }
 
 /// Mutable language-server session state.
@@ -409,11 +420,7 @@ impl LspSession {
                 .into_iter()
                 .filter(|d| diagnostic_matches_doc(&d.uri, doc))
                 .collect();
-            out.push(diag_notification(
-                &doc.uri,
-                Some(doc.version),
-                for_doc,
-            ));
+            out.push(diag_notification(&doc.uri, Some(doc.version), for_doc));
         }
         out
     }
@@ -735,15 +742,9 @@ mod tests {
         let params = first_diag_params(&out).expect("diags");
         assert_eq!(params["version"], 2);
         let diags = params["diagnostics"].as_array().unwrap();
-        assert!(
-            diags.iter().any(|d| d["code"] == "sem-shadow"),
-            "{diags:?}"
-        );
+        assert!(diags.iter().any(|d| d["code"] == "sem-shadow"), "{diags:?}");
         // Span on second bind (line 1).
-        let shadow = diags
-            .iter()
-            .find(|d| d["code"] == "sem-shadow")
-            .unwrap();
+        let shadow = diags.iter().find(|d| d["code"] == "sem-shadow").unwrap();
         assert_eq!(shadow["range"]["start"]["line"], 1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -776,17 +777,11 @@ mod tests {
                 }]
             }
         }));
-        assert_eq!(
-            s.store().get(&uri).unwrap().text,
-            "$ x = 1\n$ x = 2\n"
-        );
+        assert_eq!(s.store().get(&uri).unwrap().text, "$ x = 1\n$ x = 2\n");
         let params = first_diag_params(&out).expect("diags");
         assert_eq!(params["version"], 3);
         let diags = params["diagnostics"].as_array().unwrap();
-        assert!(
-            diags.iter().any(|d| d["code"] == "sem-shadow"),
-            "{diags:?}"
-        );
+        assert!(diags.iter().any(|d| d["code"] == "sem-shadow"), "{diags:?}");
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -818,10 +813,7 @@ mod tests {
             panic!("expected hover response, got {out:?}");
         };
         let contents = result.pointer("/contents/value").and_then(|v| v.as_str());
-        assert!(
-            contents.is_some_and(|c| c.contains("answer")),
-            "{result}"
-        );
+        assert!(contents.is_some_and(|c| c.contains("answer")), "{result}");
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -866,8 +858,7 @@ mod tests {
         }));
         let lib_params = out.iter().find_map(|m| match m {
             Outgoing::Notification { method, params }
-                if method == "textDocument/publishDiagnostics"
-                    && params["uri"] == lib_uri =>
+                if method == "textDocument/publishDiagnostics" && params["uri"] == lib_uri =>
             {
                 Some(params)
             }

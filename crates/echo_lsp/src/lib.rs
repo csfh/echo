@@ -17,19 +17,19 @@ mod position;
 mod server;
 mod session;
 
-pub use analysis::{analyze_buffer, analyze_path, LspDiagnostic, LspSeverity};
+pub use analysis::{LspDiagnostic, LspSeverity, analyze_buffer, analyze_path};
 pub use document::{
-    diagnostic_matches_doc, path_to_uri, paths_equal, uri_to_path, ContentChange, DocumentStore,
-    OpenDocument,
+    ContentChange, DocumentStore, OpenDocument, diagnostic_matches_doc, path_to_uri, paths_equal,
+    uri_to_path,
 };
 pub use features::{
-    analysis_product, completion, definition, document_symbols, format_document, format_edits,
-    hover, references, rename, semantic_tokens, semantic_tokens_with_ast, signature_help,
-    workspace_symbols, CompletionItem, HoverInfo, Location, RenameResult, SymbolInfo,
+    CompletionItem, HoverInfo, Location, RenameResult, SymbolInfo, analysis_product, completion,
+    definition, document_symbols, format_document, format_edits, hover, references, rename,
+    semantic_tokens, semantic_tokens_with_ast, signature_help, workspace_symbols,
 };
-pub use position::{byte_to_position, position_to_byte, Position};
+pub use position::{Position, byte_to_position, position_to_byte};
 pub use server::run_stdio;
-pub use session::{outgoing_to_json, LspSession, Outgoing};
+pub use session::{LspSession, Outgoing, outgoing_to_json};
 
 /// Stable crate identity for workspace linkage checks.
 pub fn crate_name() -> &'static str {

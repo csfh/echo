@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::leaders::{LeaderKind, LEADERS};
+use crate::leaders::{LEADERS, LeaderKind};
 
 /// One file in a generated tree-sitter package (relative path + UTF-8 body).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -797,11 +797,7 @@ fn emit_highlights_scm() -> String {
     out.push_str("\n; Dual-use leaders as statement introducers (anonymous glyph in context)\n");
     for kind in LEADERS.iter().filter(|k| k.is_dual_use()) {
         // parent.field capture where possible; also list glyph under statement forms
-        out.push_str(&format!(
-            "; {} ({})\n",
-            kind.token_name(),
-            kind.glyph()
-        ));
+        out.push_str(&format!("; {} ({})\n", kind.token_name(), kind.glyph()));
     }
     // Statement-scoped dual-use glyphs → keyword
     out.push_str(
@@ -1136,7 +1132,9 @@ mod tests {
             "expression_statement must not accept top-level unary: {g}"
         );
         assert!(g.contains("_expr_non_unary: $ => choice("));
-        assert!(g.contains("_expression: $ => choice(\n      $.unary_expression,\n      $._expr_non_unary,"));
+        assert!(g.contains(
+            "_expression: $ => choice(\n      $.unary_expression,\n      $._expr_non_unary,"
+        ));
         assert!(g.contains("error_return_statement:"));
         assert!(g.contains("task_join_statement:"));
         assert!(g.contains("task_spawn_statement:"));
@@ -1191,11 +1189,7 @@ mod tests {
 
         let sample = root.join("dual.echo");
         // Statement-start dual-use leaders + nested unary in a bind init.
-        fs::write(
-            &sample,
-            "$ t = 1\n- t\n! t\n+ t\n$ x = -1\n",
-        )
-        .unwrap();
+        fs::write(&sample, "$ t = 1\n- t\n! t\n+ t\n$ x = -1\n").unwrap();
 
         let parse = std::process::Command::new("tree-sitter")
             .args(["parse", sample.to_str().unwrap()])
@@ -1207,10 +1201,7 @@ mod tests {
             String::from_utf8_lossy(&parse.stdout),
             String::from_utf8_lossy(&parse.stderr)
         );
-        assert!(
-            parse.status.success(),
-            "tree-sitter parse failed:\n{out}"
-        );
+        assert!(parse.status.success(), "tree-sitter parse failed:\n{out}");
         assert!(!out.contains("(ERROR"), "unexpected ERROR nodes:\n{out}");
         assert!(
             out.contains("task_join_statement"),

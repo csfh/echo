@@ -6,11 +6,11 @@ pub mod escapes;
 pub mod leaders;
 pub mod tree_sitter;
 
-pub use escapes::{decode_escape, skip_bad_escape, EscapeError};
-pub use leaders::{is_leader_char, LeaderFamily, LeaderKind, LEADERS};
+pub use escapes::{EscapeError, decode_escape, skip_bad_escape};
+pub use leaders::{LEADERS, LeaderFamily, LeaderKind, is_leader_char};
 pub use tree_sitter::{
-    leader_glyphs, leader_token_names, tree_sitter_package_files, write_tree_sitter_grammar,
-    GrammarFile,
+    GrammarFile, leader_glyphs, leader_token_names, tree_sitter_package_files,
+    write_tree_sitter_grammar,
 };
 
 /// Stable crate identity for workspace linkage checks.

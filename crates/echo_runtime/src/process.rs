@@ -4,8 +4,8 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use crate::{
-    echo_runtime_list_new, echo_runtime_list_push, string_data, string_to_handle, EchoList,
-    HEAP_MAGIC, KIND_LIST,
+    EchoList, HEAP_MAGIC, KIND_LIST, echo_runtime_list_new, echo_runtime_list_push, string_data,
+    string_to_handle,
 };
 
 /// In-process host override for `echo_runtime_process_args` (JIT / tests).

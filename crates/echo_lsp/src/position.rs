@@ -62,10 +62,37 @@ mod tests {
     #[test]
     fn ascii_positions() {
         let t = "ab\ncd\n";
-        assert_eq!(byte_to_position(t, 0), Position { line: 0, character: 0 });
-        assert_eq!(byte_to_position(t, 3), Position { line: 1, character: 0 });
-        assert_eq!(byte_to_position(t, 4), Position { line: 1, character: 1 });
-        assert_eq!(position_to_byte(t, Position { line: 1, character: 1 }), 4);
+        assert_eq!(
+            byte_to_position(t, 0),
+            Position {
+                line: 0,
+                character: 0
+            }
+        );
+        assert_eq!(
+            byte_to_position(t, 3),
+            Position {
+                line: 1,
+                character: 0
+            }
+        );
+        assert_eq!(
+            byte_to_position(t, 4),
+            Position {
+                line: 1,
+                character: 1
+            }
+        );
+        assert_eq!(
+            position_to_byte(
+                t,
+                Position {
+                    line: 1,
+                    character: 1
+                }
+            ),
+            4
+        );
     }
 
     #[test]
@@ -76,8 +103,26 @@ mod tests {
         let pos = byte_to_position(t, 5);
         assert_eq!(pos.line, 0);
         assert_eq!(pos.character, 3); // 1 + 2 (surrogate pair)
-        assert_eq!(position_to_byte(t, Position { line: 0, character: 3 }), 5);
-        assert_eq!(position_to_byte(t, Position { line: 0, character: 1 }), 1);
+        assert_eq!(
+            position_to_byte(
+                t,
+                Position {
+                    line: 0,
+                    character: 3
+                }
+            ),
+            5
+        );
+        assert_eq!(
+            position_to_byte(
+                t,
+                Position {
+                    line: 0,
+                    character: 1
+                }
+            ),
+            1
+        );
     }
 
     #[test]

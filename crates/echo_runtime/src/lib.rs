@@ -268,9 +268,9 @@ pub use scope::{
 #[cfg(feature = "host-io")]
 pub use net::{
     echo_runtime_tcp_accept, echo_runtime_tcp_close, echo_runtime_tcp_connect,
-    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_read_all, echo_runtime_tcp_write,
-    echo_runtime_udp_bind, echo_runtime_udp_close, echo_runtime_udp_recv_from,
-    echo_runtime_udp_send_to,
+    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_read_all,
+    echo_runtime_tcp_write, echo_runtime_udp_bind, echo_runtime_udp_close,
+    echo_runtime_udp_recv_from, echo_runtime_udp_send_to,
 };
 
 // Tasks / event loop (ADR 0013) — JIT mapping.
@@ -2293,7 +2293,11 @@ mod tests {
         let mut words: Vec<Vec<u8>> = vec![vec![]];
         for len in 1..=5usize {
             for code in 0..(1u32 << len) {
-                words.push((0..len).map(|i| alphabet[((code >> i) & 1) as usize]).collect());
+                words.push(
+                    (0..len)
+                        .map(|i| alphabet[((code >> i) & 1) as usize])
+                        .collect(),
+                );
             }
         }
         for h in &words {

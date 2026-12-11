@@ -17,9 +17,7 @@ fn run_repl(input: &str) -> (i32, String, String) {
         .expect("spawn xo repl");
     {
         let mut stdin = child.stdin.take().expect("stdin");
-        stdin
-            .write_all(input.as_bytes())
-            .expect("write stdin");
+        stdin.write_all(input.as_bytes()).expect("write stdin");
     }
     let out = child.wait_with_output().expect("wait xo repl");
     let code = out.status.code().unwrap_or(-1);
@@ -34,7 +32,10 @@ fn run_repl(input: &str) -> (i32, String, String) {
 fn piped_bind_and_bare_int() {
     let (code, stdout, stderr) = run_repl("$ x = 40\nx + 2\n:quit\n");
     assert_eq!(code, 0, "stderr={stderr}");
-    assert!(stdout.contains("42") || stdout.trim() == "42", "stdout={stdout:?}");
+    assert!(
+        stdout.contains("42") || stdout.trim() == "42",
+        "stdout={stdout:?}"
+    );
     assert!(!stderr.contains("Segmentation fault"), "{stderr}");
 }
 

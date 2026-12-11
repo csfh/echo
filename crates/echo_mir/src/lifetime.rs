@@ -1038,7 +1038,7 @@ pub fn expr_is_managed(e: &MirExpr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{structured_to_cfg, MirRetShape};
+    use crate::{MirRetShape, structured_to_cfg};
 
     fn walk_promotes(stmts: &[MirStmt], out: &mut Vec<(String, u32)>) {
         for s in stmts {
@@ -1945,7 +1945,7 @@ mod tests {
     fn inject_nested_for_in_return_versions_indices() {
         use crate::cfg::structured_to_cfg;
         use crate::ssa::construct_ssa;
-        use crate::{inject_lifetime, MirExpr, MirRetShape, MirStmt};
+        use crate::{MirExpr, MirRetShape, MirStmt, inject_lifetime};
         let body = inject_lifetime(vec![
             MirStmt::ForIn {
                 item: "chain".into(),
@@ -2028,9 +2028,10 @@ mod tests {
         ];
         let out = inject_lifetime(body);
         assert!(matches!(out.first(), Some(MirStmt::ScopeEnter { id: 0 })));
-        assert!(out
-            .iter()
-            .any(|s| matches!(s, MirStmt::ScopeRegister { .. })));
+        assert!(
+            out.iter()
+                .any(|s| matches!(s, MirStmt::ScopeRegister { .. }))
+        );
         let has_arm_scope = out.iter().any(|s| match s {
             MirStmt::If { arms, .. } => arms
                 .iter()
@@ -2039,9 +2040,10 @@ mod tests {
         });
         assert!(has_arm_scope);
         assert!(out.iter().any(|s| matches!(s, MirStmt::ScopeDisown { .. })));
-        assert!(out
-            .iter()
-            .any(|s| matches!(s, MirStmt::ScopeExit { id: 0 })));
+        assert!(
+            out.iter()
+                .any(|s| matches!(s, MirStmt::ScopeExit { id: 0 }))
+        );
     }
 
     #[test]
@@ -2107,15 +2109,17 @@ mod tests {
             !promotes_path,
             "must not promote call-arg path into result ownership: {out:?}"
         );
-        assert!(nested_owned_names_in_expr(&MirExpr::Call {
-            target: CallTarget::Function {
-                module_path: PathBuf::from("m"),
-                name: "f".into(),
-            },
-            args: vec![MirExpr::Name("path".into())],
-            ret: MirRetShape::Plain,
-        })
-        .is_empty());
+        assert!(
+            nested_owned_names_in_expr(&MirExpr::Call {
+                target: CallTarget::Function {
+                    module_path: PathBuf::from("m"),
+                    name: "f".into(),
+                },
+                args: vec![MirExpr::Name("path".into())],
+                ret: MirRetShape::Plain,
+            })
+            .is_empty()
+        );
     }
 
     #[test]

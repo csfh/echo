@@ -5,8 +5,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 
 use crate::sched::IoRaw;
 use crate::{
-    bytes_data, bytes_to_handle, echo_runtime_struct_new, header_at, string_data, string_to_handle,
-    struct_set_str, HEAP_MAGIC,
+    HEAP_MAGIC, bytes_data, bytes_to_handle, echo_runtime_struct_new, header_at, string_data,
+    string_to_handle, struct_set_str,
 };
 
 /// Portable raw handle for parking (Unix fd / Windows socket).
@@ -664,7 +664,10 @@ mod tests {
 
     fn send(stream: i64, text: &[u8]) {
         let data = unsafe { echo_runtime_string_from_utf8(text.as_ptr(), text.len()) };
-        assert_eq!(unsafe { echo_runtime_tcp_write(stream, data) }, text.len() as i64);
+        assert_eq!(
+            unsafe { echo_runtime_tcp_write(stream, data) },
+            text.len() as i64
+        );
     }
 
     #[test]
@@ -707,7 +710,8 @@ mod tests {
             assert_eq!(unsafe { echo_runtime_tcp_write(server, h) }, 1_048_576);
             unsafe { echo_runtime_tcp_close(server) };
         });
-        let got = bytes_data(unsafe { echo_runtime_tcp_read_all(client, 1 << 30) }).unwrap_or_default();
+        let got =
+            bytes_data(unsafe { echo_runtime_tcp_read_all(client, 1 << 30) }).unwrap_or_default();
         writer.join().expect("writer");
         assert_eq!(got.len(), body.len());
         assert!(got == body, "content differs");
@@ -742,8 +746,18 @@ mod tests {
             Some(t) => t,
             None => return,
         };
-        assert_eq!(bytes_data(unsafe { echo_runtime_tcp_read_all(client, 0) }).unwrap_or_default().len(), 0);
-        assert_eq!(bytes_data(unsafe { echo_runtime_tcp_read_all(client, -5) }).unwrap_or_default().len(), 0);
+        assert_eq!(
+            bytes_data(unsafe { echo_runtime_tcp_read_all(client, 0) })
+                .unwrap_or_default()
+                .len(),
+            0
+        );
+        assert_eq!(
+            bytes_data(unsafe { echo_runtime_tcp_read_all(client, -5) })
+                .unwrap_or_default()
+                .len(),
+            0
+        );
         unsafe {
             echo_runtime_tcp_close(client);
             echo_runtime_tcp_close(server);

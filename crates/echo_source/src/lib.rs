@@ -50,11 +50,7 @@ pub struct Span {
 impl Span {
     #[must_use]
     pub fn new(source: SourceId, start: BytePos, end: BytePos) -> Self {
-        Self {
-            source,
-            start,
-            end,
-        }
+        Self { source, start, end }
     }
 
     #[must_use]

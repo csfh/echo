@@ -637,7 +637,7 @@ fn dom_tree_children(n: usize, idom: &[Option<BlockId>], entry: BlockId) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{structured_to_cfg, MirExpr, MirRetShape, MirStmt};
+    use crate::{MirExpr, MirRetShape, MirStmt, structured_to_cfg};
 
     #[test]
     fn ssa_renames_straight_line() {

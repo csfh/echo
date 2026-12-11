@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    bytes_data, bytes_to_handle, echo_runtime_list_new, echo_runtime_list_push, header_at,
-    locator_data, string_data, string_to_handle, HEAP_MAGIC, HeapHeader,
+    HEAP_MAGIC, HeapHeader, bytes_data, bytes_to_handle, echo_runtime_list_new,
+    echo_runtime_list_push, header_at, locator_data, string_data, string_to_handle,
 };
 
 /// Opaque open file (streaming). Distinct from path-based `fs_read` / `fs_write`.
@@ -488,7 +488,10 @@ mod tests {
         let pc = s(c.to_str().unwrap());
         assert_eq!(echo_runtime_fs_write(pa, s("data")), 0);
         assert_eq!(echo_runtime_fs_copy(pa, pb), 0);
-        assert_eq!(bytes_data(echo_runtime_fs_read(pb)).as_deref(), Some(b"data".as_slice()));
+        assert_eq!(
+            bytes_data(echo_runtime_fs_read(pb)).as_deref(),
+            Some(b"data".as_slice())
+        );
         assert_eq!(echo_runtime_fs_rename(pb, pc), 0);
         assert_eq!(echo_runtime_fs_exists(pb), 0);
         assert_eq!(echo_runtime_fs_exists(pc), 1);
@@ -544,5 +547,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
-
 }

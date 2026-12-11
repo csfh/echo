@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::{HeapHeader, HEAP_MAGIC};
+use crate::{HEAP_MAGIC, HeapHeader};
 
 /// Heap kind for task handles.
 pub const KIND_TASK: u32 = 13;
@@ -263,9 +263,8 @@ pub unsafe extern "C" fn echo_runtime_task_spawn_args(
     a6: i64,
     a7: i64,
 ) -> i64 {
-    let h = unsafe {
-        echo_runtime_task_new_args(entry, shape, argc, a0, a1, a2, a3, a4, a5, a6, a7)
-    };
+    let h =
+        unsafe { echo_runtime_task_new_args(entry, shape, argc, a0, a1, a2, a3, a4, a5, a6, a7) };
     if h == 0 {
         return 0;
     }
@@ -358,9 +357,8 @@ pub unsafe extern "C" fn echo_runtime_task_block_args(
     a6: i64,
     a7: i64,
 ) -> i128 {
-    let h = unsafe {
-        echo_runtime_task_spawn_args(entry, shape, argc, a0, a1, a2, a3, a4, a5, a6, a7)
-    };
+    let h =
+        unsafe { echo_runtime_task_spawn_args(entry, shape, argc, a0, a1, a2, a3, a4, a5, a6, a7) };
     unsafe { echo_runtime_task_join_wide(h) }
 }
 
