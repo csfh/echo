@@ -207,13 +207,16 @@ fn upload_pack_wants(bytes: &[u8]) -> Vec<String> {
     out
 }
 
+#[cfg(feature = "host-io")]
 fn enumerate_oids(bytes: &[u8]) -> Vec<String> {
-    #[cfg(feature = "host-io")]
-    {
-        if let Ok(oids) = index_with_gix(bytes) {
-            return oids;
-        }
+    if let Ok(oids) = index_with_gix(bytes) {
+        return oids;
     }
+    Vec::new()
+}
+
+#[cfg(not(feature = "host-io"))]
+fn enumerate_oids(_bytes: &[u8]) -> Vec<String> {
     Vec::new()
 }
 

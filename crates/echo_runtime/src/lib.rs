@@ -173,6 +173,7 @@ pub(crate) fn is_live_heap(handle: i64) -> bool {
 }
 
 /// Record a resource handle (see [`Registry::resources`]).
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn note_resource_handle(handle: i64) {
     if handle != 0 {
         registry().resources.insert(handle);
@@ -181,6 +182,7 @@ pub(crate) fn note_resource_handle(handle: i64) {
 
 /// `Box::into_raw` for a resource kind that scope must not own or free: registered
 /// as a resource handle so it is still recognised as a value of its kind.
+#[cfg(any(feature = "host-io", test))]
 pub(crate) fn resource_to_handle<T>(b: Box<T>) -> i64 {
     let h = Box::into_raw(b) as i64;
     note_resource_handle(h);
