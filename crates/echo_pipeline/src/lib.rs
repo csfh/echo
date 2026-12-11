@@ -24,10 +24,9 @@ use echo_mir::{
     LoweredProgram, MirProgram, ModuleLowerInput, lower_program, refine_cross_module_returns,
 };
 use echo_resolver::{
-    CheckCacheOutcome, ProjectChecked, ResolveParseCacheStats, check_entry_with_overlays,
-    module_bind_name,
+    ProjectChecked, ResolveParseCacheStats, check_entry_with_overlays, module_bind_name,
 };
-use echo_semantics::{BindingKind, SemanticModel, ValueKind};
+use echo_semantics::{BindingKind, SemanticModel, TypeTable, ValueKind};
 use echo_source::Span;
 use echo_std::is_runtime_module_path;
 
@@ -39,7 +38,7 @@ pub fn crate_name() -> &'static str {
 /// Options for front-end analysis.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyzeOptions {
-    /// Use `.xo` parse/check caches.
+    /// Use the `.xo` parse cache.
     pub use_cache: bool,
     /// Editor dirty buffers (canonical path → text).
     pub overlays: HashMap<PathBuf, String>,
@@ -59,6 +58,8 @@ pub struct AnalyzedModule {
     pub exports: Vec<String>,
     /// Bind/kind/struct typing facts for MIR (consume-only).
     pub semantic: SemanticModel,
+    /// Checker's final type for every expression.
+    pub types: TypeTable,
 }
 
 /// Consumable analysis product: the only legal input to executable lower.
@@ -67,7 +68,6 @@ pub struct AnalysisProduct {
     pub entry: PathBuf,
     pub diagnostics: Diagnostics,
     pub modules: Vec<AnalyzedModule>,
-    pub check_cache: CheckCacheOutcome,
     pub parse_cache: ResolveParseCacheStats,
 }
 
@@ -97,7 +97,6 @@ pub fn analyze(entry: &Path, opts: &AnalyzeOptions) -> AnalysisProduct {
         entry: checked.graph.entry.clone(),
         diagnostics: checked.diagnostics,
         modules,
-        check_cache: checked.cache,
         parse_cache: checked.parse_cache,
     }
 }
@@ -130,6 +129,7 @@ fn package_modules(checked: &ProjectChecked) -> Vec<AnalyzedModule> {
         };
 
         let semantic = build_semantic_model(&hir, &import_names);
+        let types = checked.types.get(&unit.path).cloned().unwrap_or_default();
 
         out.push(AnalyzedModule {
             path: unit.path.clone(),
@@ -138,6 +138,7 @@ fn package_modules(checked: &ProjectChecked) -> Vec<AnalyzedModule> {
             imports,
             exports,
             semantic,
+            types,
         });
     }
     out
@@ -391,6 +392,7 @@ pub fn lower_to_mir(product: &AnalysisProduct) -> Result<LoweredProgram, Diagnos
             imports: m.imports.clone(),
             exports: m.exports.clone(),
             semantic: m.semantic.clone(),
+            types: m.types.clone(),
         })
         .collect();
 
@@ -429,7 +431,7 @@ pub fn compile_to_llvm_with(entry: &Path, opts: &AnalyzeOptions, opt: OptLevel) 
         };
     }
 
-    // IR cache is disk-graph keyed (like check semantic cache). Editor overlays
+    // IR cache is disk-graph keyed. Editor overlays
     // must never read or write that cache — otherwise an overlay compile poisons
     // later disk-only compiles (same bug class as semantic check under overlays).
     let use_ir_cache = opts.use_cache && opts.overlays.is_empty();

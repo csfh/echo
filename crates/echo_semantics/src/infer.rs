@@ -44,6 +44,9 @@ struct Env {
     expected_ret: Option<Type>,
     /// `% Shape` name while inferring a method body (for `.` receiver).
     method_receiver: Option<String>,
+    /// Every inferred expression type, keyed by the expression's span.
+    /// Substitution is applied once at the end ([`TypeTable`]).
+    types: HashMap<Span, Type>,
 }
 
 impl Env {
@@ -61,6 +64,7 @@ impl Env {
             effect_depth: 0,
             expected_ret: None,
             method_receiver: None,
+            types: HashMap::new(),
         }
     }
 
@@ -160,14 +164,36 @@ fn peel_return_shape(t: Type) -> Type {
     }
 }
 
-/// Infer kinds for `file`; returns only inference diagnostics.
+/// Final inferred type of every expression in one file, keyed by span.
+///
+/// The single source of truth for value types after checking: lowering reads
+/// it instead of re-deriving kinds from syntax or names.
+#[derive(Debug, Clone, Default)]
+pub struct TypeTable {
+    exprs: HashMap<Span, Type>,
+}
+
+impl TypeTable {
+    /// Type of the expression at `span`, if the checker saw one there.
+    #[must_use]
+    pub fn of(&self, span: Span) -> Option<&Type> {
+        self.exprs.get(&span)
+    }
+}
+
+/// Infer kinds for `file`: diagnostics plus the final type of every expression.
 #[must_use]
-pub fn infer_file(file: &File, modules: &[ImportedModule]) -> Diagnostics {
+pub fn infer_file(file: &File, modules: &[ImportedModule]) -> (Diagnostics, TypeTable) {
     let mut env = setup_infer_env(file, modules);
     for stmt in &file.stmts {
         infer_stmt(&mut env, stmt);
     }
-    env.diags
+    let exprs = env
+        .types
+        .iter()
+        .map(|(span, ty)| (*span, env.subst.apply(ty)))
+        .collect();
+    (env.diags, TypeTable { exprs })
 }
 
 /// Infer the kind of the last top-level **expression statement** in `file`
@@ -1014,7 +1040,9 @@ fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
         Expr::Fn { params, body, .. } => infer_fn_type(env, params, body, None),
         Expr::Group { expr, .. } => infer_expr(env, expr),
     };
-    env.apply(&ty)
+    let ty = env.apply(&ty);
+    env.types.insert(expr.span(), ty.clone());
+    ty
 }
 
 fn infer_binary(env: &mut Env, op: BinaryOp, lt: &Type, rt: &Type, span: Span) -> Type {

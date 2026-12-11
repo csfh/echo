@@ -135,7 +135,7 @@ LICM, IV, DCE, and general mid-end opts at `-O1`…`-O3`/`-Oz`.
 | Gap | Fix |
 |-----|-----|
 | G1, G4, G5 | `crates/echo_pipeline` — `analyze`, `lower_to_mir`, `compile_to_llvm` |
-| Overlay IR cache isolation | `compile_to_llvm` **skips** IR get/put when `overlays` non-empty (same policy as check semantic cache) |
+| Overlay IR cache isolation | `compile_to_llvm` **skips** IR get/put when `overlays` non-empty |
 | G2 | `lower_file(file, import_module_names)` classifies ModuleCall/Field; methods on HIR; MIR method resolve from `SemanticModel` |
 | G3 | `HirExpr` / `HirStmt` carry `span: Span`; product keeps `File` |
 | G6 | `docs/sota-gaps.md`, `architecture.md`, `pipeline.md` |

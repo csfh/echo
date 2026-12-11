@@ -149,7 +149,7 @@ does not apply; do not skip applicable rows silently.
 | Phase fingerprint | `echo_fingerprint` | Phases, component versions, cascade ([`incremental.md`](incremental.md)) |
 | Artifact cache | `echo_cache` | `.xo/` + `ArtifactStore` put/get |
 | Schedule / plan | `echo_build` | `BuildMode`, `plan_all_phases`, cascade helpers |
-| CLI cache UX | `xo cache` + `xo check --cache-status` | v1 semantic check cache; parse/codegen later |
+| CLI cache UX | `xo cache` + `xo check --cache-status` | parse, codegen IR and AOT caches; semantics always runs |
 
 ### 2.7 CLI (`xo`)
 

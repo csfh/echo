@@ -18,8 +18,8 @@ use echo_lexer::{format_diag_codes, format_token_kinds, format_tokens, lex};
 use echo_parser::parse;
 use echo_pipeline::{AnalyzeOptions, OptLevel, analyze, compile_to_llvm_with};
 use echo_resolver::{
-    CheckCacheOutcome, PackageSpec, XO_HOME_ENV, XoToml, format_check_diag_codes, install_git,
-    install_local_dir, packages_root, xo_home,
+    PackageSpec, XO_HOME_ENV, XoToml, format_check_diag_codes, install_git, install_local_dir,
+    packages_root, xo_home,
 };
 use echo_source::SourceMap;
 
@@ -80,10 +80,10 @@ enum Command {
         /// Print diagnostic codes only on stderr (one per line).
         #[arg(long)]
         diag_codes: bool,
-        /// Skip parse/check/codegen caches.
+        /// Skip parse/codegen caches.
         #[arg(long)]
         no_cache: bool,
-        /// Print parse/check/codegen cache outcomes on stderr.
+        /// Print parse/codegen cache outcomes on stderr.
         #[arg(long)]
         cache_status: bool,
         /// LLVM optimization level: 0, 1, 2, 3, or z (Oz). Default 0.
@@ -104,10 +104,10 @@ enum Command {
         /// Print diagnostic codes only on stderr (one per line; used by `e26`).
         #[arg(long)]
         diag_codes: bool,
-        /// Skip parse/check/codegen caches.
+        /// Skip parse/codegen caches.
         #[arg(long)]
         no_cache: bool,
-        /// Print parse/check/codegen cache outcomes on stderr.
+        /// Print parse/codegen cache outcomes on stderr.
         #[arg(long)]
         cache_status: bool,
         /// LLVM optimization level: 0, 1, 2, 3, or z (Oz). Default 0.
@@ -133,10 +133,10 @@ enum Command {
         /// Write a scratch OCI image layout (`oci:<dir>`). Implies `--static`.
         #[arg(long, value_name = "SPEC")]
         image: Option<String>,
-        /// Skip parse/check/codegen caches.
+        /// Skip parse/codegen caches.
         #[arg(long)]
         no_cache: bool,
-        /// Print parse/check/codegen cache outcomes on stderr.
+        /// Print parse/codegen cache outcomes on stderr.
         #[arg(long)]
         cache_status: bool,
         /// LLVM optimization level: 0, 1, 2, 3, or z (Oz). Default 0.
@@ -192,7 +192,7 @@ enum Command {
         /// Print IR / AOT cache hit|miss per suite file (useful for warm bench runs).
         #[arg(long)]
         cache_status: bool,
-        /// Skip parse/check/codegen/AOT caches (cold pipeline every file).
+        /// Skip parse/codegen/AOT caches (cold pipeline every file).
         #[arg(long)]
         no_cache: bool,
         /// Files, directories, or glob patterns.
@@ -681,13 +681,6 @@ fn cmd_check(
     );
 
     if show_cache_status {
-        let label = match product.check_cache {
-            CheckCacheOutcome::Bypass => "bypass",
-            CheckCacheOutcome::Hit => "hit",
-            CheckCacheOutcome::Miss => "miss",
-            CheckCacheOutcome::StoreError => "store-error",
-        };
-        eprintln!("check cache: {label}");
         eprintln!(
             "parse cache: hits={} misses={} bypasses={}",
             product.parse_cache.hits, product.parse_cache.misses, product.parse_cache.bypasses
@@ -717,7 +710,6 @@ fn cmd_check(
 struct CompiledIr {
     ir: String,
     diagnostics: Diagnostics,
-    check_cache: CheckCacheOutcome,
     parse_cache: echo_resolver::ResolveParseCacheStats,
     ir_cache: IrCacheOutcome,
 }
@@ -760,26 +752,18 @@ fn compile_to_ir(path: &Path, no_cache: bool, opt: OptLevel) -> Result<CompiledI
     Ok(CompiledIr {
         ir: result.ir,
         diagnostics: result.diagnostics,
-        check_cache: result.analysis.check_cache,
         parse_cache: result.analysis.parse_cache,
         ir_cache,
     })
 }
 
 fn emit_compile_cache_status(c: &CompiledIr) {
-    let check = match c.check_cache {
-        CheckCacheOutcome::Bypass => "bypass",
-        CheckCacheOutcome::Hit => "hit",
-        CheckCacheOutcome::Miss => "miss",
-        CheckCacheOutcome::StoreError => "store-error",
-    };
     let ir = match c.ir_cache {
         IrCacheOutcome::Bypass => "bypass",
         IrCacheOutcome::Hit => "hit",
         IrCacheOutcome::Miss => "miss",
         IrCacheOutcome::Skipped => "skipped",
     };
-    eprintln!("check cache: {check}");
     eprintln!(
         "parse cache: hits={} misses={} bypasses={}",
         c.parse_cache.hits, c.parse_cache.misses, c.parse_cache.bypasses

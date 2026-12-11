@@ -195,6 +195,7 @@ pub(crate) fn package_modules(checked: &ProjectChecked) -> Vec<ModuleLowerInput>
             imports,
             exports,
             semantic,
+            types: checked.types.get(&unit.path).cloned().unwrap_or_default(),
         });
     }
     out

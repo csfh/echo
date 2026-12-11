@@ -32,7 +32,7 @@ use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_hir::{
     HirBody, HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirModule, HirStmt, RECV_PARAM,
 };
-use echo_semantics::{ConstValue, ReturnShape, SemanticModel};
+use echo_semantics::{ConstValue, ReturnShape, SemanticModel, TypeTable};
 use echo_std::{is_runtime_module_path, runtime_native_symbol};
 
 /// Stable crate identity for workspace linkage checks.
@@ -417,6 +417,8 @@ pub struct ModuleLowerInput {
     pub imports: HashMap<String, PathBuf>,
     /// Names listed in `\\ export` (for cross-module value getters only).
     pub exports: Vec<String>,
+    /// Checker's final type for every expression (by span).
+    pub types: TypeTable,
 }
 
 /// Does module `dep` belong to the import root `root` (a file, or a folder module)?
@@ -4959,6 +4961,7 @@ mod tests {
         };
 
         let input = ModuleLowerInput {
+            types: TypeTable::default(),
             path: path.clone(),
             hir,
             semantic,
@@ -5057,6 +5060,7 @@ mod tests {
         };
 
         let input = ModuleLowerInput {
+            types: TypeTable::default(),
             path: path.clone(),
             hir,
             semantic,
@@ -5215,6 +5219,7 @@ mod tests {
             entry.clone(),
             &[
                 ModuleLowerInput {
+                    types: TypeTable::default(),
                     path: primary.clone(),
                     hir: primary_hir,
                     semantic: SemanticModel::new(),
@@ -5222,6 +5227,7 @@ mod tests {
                     exports: vec!["counter".into()],
                 },
                 ModuleLowerInput {
+                    types: TypeTable::default(),
                     path: ops.clone(),
                     hir: ops_hir,
                     semantic: SemanticModel::new(),
@@ -5229,6 +5235,7 @@ mod tests {
                     exports: vec![],
                 },
                 ModuleLowerInput {
+                    types: TypeTable::default(),
                     path: entry.clone(),
                     hir: entry_hir,
                     semantic,
@@ -5382,6 +5389,7 @@ mod tests {
         };
 
         let input = ModuleLowerInput {
+            types: TypeTable::default(),
             path: path.clone(),
             hir,
             semantic: SemanticModel::new(),

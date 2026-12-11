@@ -16,7 +16,9 @@ pub use const_eval::{
     ConstError, ConstValue, ShapeDefaults, eval_const_expr, eval_const_expr_with_shapes,
 };
 pub use effect::{ReturnShape, effects_in_stmts};
-pub use infer::{exportable_return_kind, infer_export_return_types, infer_last_expr_type};
+pub use infer::{
+    TypeTable, exportable_return_kind, infer_export_return_types, infer_last_expr_type,
+};
 pub use model::{BindFact, BindId, SemanticModel, ValueKind};
 pub use types::Type;
 
@@ -100,11 +102,18 @@ pub fn check_file(file: &File) -> Diagnostics {
 /// Check with module-scoped imports already resolved.
 #[must_use]
 pub fn check_file_with_modules(file: &File, modules: &[ImportedModule]) -> Diagnostics {
+    check_file_typed(file, modules).0
+}
+
+/// Check and keep the inferred types (see [`TypeTable`]).
+#[must_use]
+pub fn check_file_typed(file: &File, modules: &[ImportedModule]) -> (Diagnostics, TypeTable) {
     let mut diagnostics = check::analyze(file, modules);
-    for d in infer::infer_file(file, modules).into_iter() {
+    let (inferred, types) = infer::infer_file(file, modules);
+    for d in inferred.into_iter() {
         diagnostics.push(d);
     }
-    diagnostics
+    (diagnostics, types)
 }
 
 /// Codes from this crate only (`sem-*`), one per line.

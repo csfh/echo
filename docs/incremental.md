@@ -117,7 +117,7 @@ cacheable compiler meaning (see crate header comments).
 | Step | Goal |
 |------|------|
 | **v0** | Types, versions, store, plan, `xo cache status/clean/doctor` |
-| **v1** | `xo check` caches **semantic** diagnostics; `--no-cache` / `--cache-status` |
+| **v1** | `xo check` cached semantic diagnostics — **removed 2026-12-11**: the check now hands its inferred types to MIR, so it always runs (≈50 ms on `examples/app/server.echo`) |
 | **v2** | Per-file **parse AST** cache (bincode) during resolve; index facts re-extracted |
 | **v3** | **LLVM IR** cache for `xo run` / `ir` / `build`; skips HIR/MIR/codegen on hit |
 | **v4 (this)** | **AOT binary** cache; **LSP** document store + diagnostics over shared check; **`xo cache gc`** |
@@ -135,11 +135,11 @@ cacheable compiler meaning (see crate header comments).
   hits/misses/bypasses.
 - Index (`extract`) still runs after parse (cheap; no separate blob yet).
 
-### `xo check` cache (v1+v2)
+### `xo check` (v2)
 
-- Resolve **always** runs (closed graph); **parse** may hit per file.
-- **Caches** semantic diagnostics under `.xo/cache/check/` (graph content key).
-- Flags: `--no-cache`, `--cache-status` (prints check + parse stats).
+- Resolve and semantics **always** run; **parse** may hit per file. Semantics is
+  not cached: its product is the type table that MIR lowering reads.
+- Flags: `--no-cache`, `--cache-status` (prints parse stats).
 
 ### Codegen IR cache (v3)
 
@@ -153,7 +153,7 @@ cacheable compiler meaning (see crate header comments).
 - **Miss:** lower + emit at the selected opt level, then store via
   `encode_ir_artifact` (`ECHOIR01` header).
 - Used by **`xo run`**, **`xo ir`**, **`xo build`** (same `-O` / `--opt-level`
-  semantics; flags: `--no-cache`, `--cache-status` prints check/parse/**codegen**).
+  semantics; flags: `--no-cache`, `--cache-status` prints parse/**codegen**).
 - Distinct opt levels never share an IR cache entry (including `O2` vs `Oz`).
 - Project cache root is `{project_root}/.xo` where `project_root` is found by
   walking up from the entry for `Cargo.toml` / `.git` (else cwd). Files under

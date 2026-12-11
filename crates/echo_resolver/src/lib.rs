@@ -26,11 +26,11 @@ use std::path::{Path, PathBuf};
 
 use echo_ast::Expr;
 use echo_cache::{ArtifactStore, PhaseCacheKey};
-use echo_diagnostics::{Diagnostic, Diagnostics, decode_diagnostics, encode_diagnostics};
+use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_fingerprint::{ArtifactPhase, Fingerprint};
 use echo_index::{ExportKind, PathSeg};
 use echo_semantics::{
-    BindingKind, ImportedModule, ModuleExport, ReturnShape, Type, check_file_with_modules,
+    BindingKind, ImportedModule, ModuleExport, ReturnShape, Type, TypeTable, check_file_typed,
     effects_in_stmts, infer_export_return_types,
 };
 
@@ -44,23 +44,10 @@ pub fn crate_name() -> &'static str {
 pub struct ProjectChecked {
     pub graph: ResolvedGraph,
     pub diagnostics: Diagnostics,
-    /// Whether the **semantic** check phase used the artifact cache.
-    pub cache: CheckCacheOutcome,
+    /// Inferred types per module path (see [`TypeTable`]).
+    pub types: HashMap<PathBuf, TypeTable>,
     /// Per-file parse cache stats during resolve.
     pub parse_cache: ResolveParseCacheStats,
-}
-
-/// Cache outcome for the semantics phase (resolve always runs; parse may hit).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckCacheOutcome {
-    /// No store provided (`check_entry` without cache).
-    Bypass,
-    /// Semantic diagnostics restored from `.xo` cache.
-    Hit,
-    /// Semantics re-ran; artifact written when store is available.
-    Miss,
-    /// Store I/O failed; semantics still ran.
-    StoreError,
 }
 
 /// Load entry, closed graph, merge structs, bind **modules**, check each file.
@@ -71,10 +58,10 @@ pub fn check_entry(entry: &Path) -> ProjectChecked {
     check_entry_with_cache(entry, None)
 }
 
-/// Like [`check_entry`], but may reuse cached **semantic** diagnostics.
+/// Like [`check_entry`]; `store` only feeds the per-file **parse** cache.
 ///
-/// Resolve + parse always run (needed for the graph and for `--graph`). The
-/// check-phase cache keys on all module source bytes + component versions.
+/// Semantics always runs: it produces the [`TypeTable`]s lowering needs, and
+/// it costs a few milliseconds next to linking.
 #[must_use]
 pub fn check_entry_with_cache(entry: &Path, store: Option<&ArtifactStore>) -> ProjectChecked {
     check_entry_with_overlays(entry, store, &HashMap::new())
@@ -89,50 +76,11 @@ pub fn check_entry_with_overlays(
 ) -> ProjectChecked {
     let (graph, mut diagnostics, parse_cache) =
         resolve_entry_with_overlays(entry, &SearchPaths::default_for(entry), store, overlays);
-
-    // Overlays change effective graph content; check key still uses disk bytes
-    // for non-overlay files and would miss overlay text — when any overlay is
-    // set, skip semantic cache (always re-check).
-    let use_sem_cache = overlays.is_empty();
-
-    let key = check_phase_key(&graph);
-    if use_sem_cache {
-        if let Some(store) = store {
-            if let Ok(Some(bytes)) = store.get(&key) {
-                let semantic = decode_diagnostics(&bytes);
-                diagnostics.extend(semantic);
-                return ProjectChecked {
-                    graph,
-                    diagnostics,
-                    cache: CheckCacheOutcome::Hit,
-                    parse_cache,
-                };
-            }
-        }
-    }
-
-    let mut semantic = Diagnostics::new();
-    run_semantic_checks(&graph, &mut semantic);
-    diagnostics.extend(semantic.clone());
-
-    let mut cache = CheckCacheOutcome::Miss;
-    if use_sem_cache {
-        if let Some(store) = store {
-            match store.put(&key, &encode_diagnostics(&semantic)) {
-                Ok(_) => {}
-                Err(_) => cache = CheckCacheOutcome::StoreError,
-            }
-        } else {
-            cache = CheckCacheOutcome::Bypass;
-        }
-    } else {
-        cache = CheckCacheOutcome::Bypass;
-    }
-
+    let types = run_semantic_checks(&graph, &mut diagnostics);
     ProjectChecked {
         graph,
         diagnostics,
-        cache,
+        types,
         parse_cache,
     }
 }
@@ -148,18 +96,20 @@ pub fn check_entry_virtual(
     sources: &VirtualSources,
 ) -> ProjectChecked {
     let (graph, mut diagnostics, parse_cache) = resolve_entry_virtual(entry, search, sources);
-    let mut semantic = Diagnostics::new();
-    run_semantic_checks(&graph, &mut semantic);
-    diagnostics.extend(semantic);
+    let types = run_semantic_checks(&graph, &mut diagnostics);
     ProjectChecked {
         graph,
         diagnostics,
-        cache: CheckCacheOutcome::Bypass,
+        types,
         parse_cache,
     }
 }
 
-fn run_semantic_checks(graph: &ResolvedGraph, diagnostics: &mut Diagnostics) {
+fn run_semantic_checks(
+    graph: &ResolvedGraph,
+    diagnostics: &mut Diagnostics,
+) -> HashMap<PathBuf, TypeTable> {
+    let mut tables = HashMap::new();
     for unit in &graph.modules {
         let Some(file) = &unit.parsed.file else {
             continue;
@@ -225,10 +175,13 @@ fn run_semantic_checks(graph: &ResolvedGraph, diagnostics: &mut Diagnostics) {
             });
         }
 
-        for d in check_file_with_modules(file, &modules).into_iter() {
+        let (checked, types) = check_file_typed(file, &modules);
+        for d in checked.into_iter() {
             diagnostics.push(d);
         }
+        tables.insert(unit.path.clone(), types);
     }
+    tables
 }
 
 /// Fingerprint all module paths + contents (stable order) for phase cache keys.
@@ -258,15 +211,6 @@ pub fn graph_source_bytes(graph: &ResolvedGraph) -> Vec<u8> {
         }
     }
     buf
-}
-
-fn check_phase_key(graph: &ResolvedGraph) -> PhaseCacheKey {
-    let content = graph_source_fingerprint(graph);
-    PhaseCacheKey::for_source(
-        ArtifactPhase::Check,
-        content.as_str().as_bytes(),
-        &[("graph", content.as_str())],
-    )
 }
 
 /// Cache key for LLVM IR.
@@ -439,48 +383,29 @@ mod cache_tests {
     }
 
     #[test]
-    fn second_check_is_cache_hit() {
+    fn second_check_hits_the_parse_cache_and_keeps_types() {
         let root = temp_root();
         let src = root.join("prog.echo");
-        fs::write(&src, "$ x = 1\n").unwrap();
-        // std import not required
+        fs::write(&src, "$ x = 1.5\n").unwrap();
         let layout = CacheLayout::for_project(&root);
         let store = ArtifactStore::new(layout);
 
         let first = check_entry_with_cache(&src, Some(&store));
-        assert_eq!(first.cache, CheckCacheOutcome::Miss);
         assert!(first.parse_cache.misses >= 1);
         assert_eq!(first.diagnostics.error_count(), 0);
 
         let second = check_entry_with_cache(&src, Some(&store));
-        assert_eq!(second.cache, CheckCacheOutcome::Hit);
-        assert!(
-            second.parse_cache.hits >= 1,
-            "parse stats={:?}",
-            second.parse_cache
-        );
-        assert_eq!(second.diagnostics.error_count(), 0);
-
-        store.layout().clean().unwrap();
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn content_change_misses() {
-        let root = temp_root();
-        let src = root.join("prog.echo");
-        fs::write(&src, "$ x = 1\n").unwrap();
-        let layout = CacheLayout::for_project(&root);
-        let store = ArtifactStore::new(layout);
-
+        assert!(second.parse_cache.hits >= 1, "{:?}", second.parse_cache);
+        let unit = &second.graph.modules[0];
+        let file = unit.parsed.file.as_ref().expect("parsed");
+        let echo_ast::Stmt::Bind(bind) = &file.stmts[0] else {
+            panic!("expected a bind");
+        };
+        let init = bind.init.as_ref().expect("init").span();
         assert_eq!(
-            check_entry_with_cache(&src, Some(&store)).cache,
-            CheckCacheOutcome::Miss
-        );
-        fs::write(&src, "$ x = 1\n$ y = 2\n").unwrap();
-        assert_eq!(
-            check_entry_with_cache(&src, Some(&store)).cache,
-            CheckCacheOutcome::Miss
+            second.types[&unit.path].of(init),
+            Some(&Type::Float),
+            "types are produced even when parsing hit the cache"
         );
 
         store.layout().clean().unwrap();
