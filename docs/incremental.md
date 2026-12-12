@@ -10,10 +10,15 @@
 
 1. **Orthogonal to language meaning.** Cache never redefines syntax, scopes, or
    runtime behavior. A hit must be bit-identical to a cold recompute of that phase.
-2. **Phase-keyed.** Artifacts are addressed by **source inputs** + **compiler
-   component versions** for that phase (see `phase_fingerprint`).
-3. **Bump versions deliberately.** When a crate changes the **shape or meaning**
-   of a cacheable output, bump the matching `*_VERSION` in `echo_fingerprint`.
+2. **Phase-keyed.** Artifacts are addressed by **source inputs** + the
+   **compiler build** + **compiler component versions** for that phase (see
+   `phase_fingerprint`).
+3. **A rebuilt compiler never reuses artifacts.** `compiler_build_id` (the
+   running executable's path, size and mtime) is in every key, so a code change
+   cannot serve stale output even when no `*_VERSION` was bumped. Before
+   2026-12-11 only the versions were keyed, and a MIR fix kept serving the old
+   IR. The `*_VERSION` constants are therefore redundant for correctness;
+   they are kept for now and are a candidate for removal.
 4. **No PHP / Composer.** Project metadata is Echo-only (`ProjectMetadata`);
    package roots follow [`modules.md`](modules.md) / [`stdlib.md`](stdlib.md).
 5. **Hosts stay thin.** `xo` and LSP call these crates; they do not reimplement
@@ -71,8 +76,9 @@ Aligned with the standalone pipeline (not the old PHP toolchain):
 
 ## Components & invalidation
 
-Each phase fingerprint hashes `CACHE_FORMAT_VERSION`, the phase name, and the
-**versions** of its `CompilerComponent`s (lexer, parser, schemas, …).
+Each phase fingerprint hashes `CACHE_FORMAT_VERSION`, the phase name,
+`compiler_build_id`, and the **versions** of its `CompilerComponent`s (lexer,
+parser, schemas, …).
 
 **Important:** `phase_components(phase)` lists the **full upstream stack** that
 can change that phase’s output without changing source bytes — not only the
@@ -89,8 +95,7 @@ a caller forgets extra `lower_fp` fields.
 Downstream cascade: e.g. dirty `parse` invalidates index → resolve → check →
 lower → codegen → diagnostics.
 
-Bump the matching `*_VERSION` in `echo_fingerprint` whenever you change
-cacheable compiler meaning (see crate header comments).
+Bumping a `*_VERSION` is no longer needed for correctness (see policy 3).
 
 ## Crate API (v0)
 

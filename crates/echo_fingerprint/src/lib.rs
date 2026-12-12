@@ -1,19 +1,58 @@
 //! Compiler component fingerprints for phase cache invalidation.
 //!
 //! See `docs/incremental.md`. Language-agnostic: no PHP / Composer concepts.
-//! Bump a component's version constant when that component's **artifact shape**
-//! or meaning changes so cached blobs for dependent phases are discarded.
+//! Every phase key includes [`compiler_build_id`], so a rebuilt compiler never
+//! reuses another build's artifacts. The component version constants below
+//! additionally separate artifacts whose shape changed.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
 /// Stable crate identity for workspace linkage checks.
 pub fn crate_name() -> &'static str {
     env!("CARGO_PKG_NAME")
+}
+
+/// Identity of the running compiler build: the executable's path, size and
+/// modification time.
+///
+/// Hand-bumped component versions missed real changes: after a MIR fix,
+/// `xo run` kept serving IR from the previous compiler (a program printed
+/// `tick` twice after the fix that makes it print once). Keying every phase on
+/// the executable itself makes any rebuild a fresh cache generation; old
+/// generations are what `xo cache gc` removes. Hosts without an executable
+/// (wasm) report `unknown` and keep the version-only key.
+#[must_use]
+pub fn compiler_build_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let exe = std::env::current_exe().ok();
+        let meta = exe.as_ref().and_then(|p| std::fs::metadata(p).ok());
+        match (exe, meta) {
+            (Some(path), Some(meta)) => {
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                let mut h = Sha256::new();
+                h.update(path.to_string_lossy().as_bytes());
+                h.update(meta.len().to_le_bytes());
+                h.update(modified.to_le_bytes());
+                hex16(&h.finalize())
+            }
+            _ => "unknown".to_string(),
+        }
+    })
+}
+
+fn hex16(bytes: &[u8]) -> String {
+    bytes.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// On-disk cache format version (layout / key encoding).
@@ -270,6 +309,10 @@ pub fn phase_fingerprint(phase: ArtifactPhase, extra_inputs: &[(&str, &str)]) ->
     let mut owned = vec![
         ("cache_format".to_string(), CACHE_FORMAT_VERSION.to_string()),
         ("phase".to_string(), phase.name().to_string()),
+        (
+            "compiler_build".to_string(),
+            compiler_build_id().to_string(),
+        ),
     ];
     for component in phase_components(phase) {
         owned.push((
@@ -459,6 +502,14 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_build_id_names_this_executable() {
+        let id = compiler_build_id();
+        assert_eq!(id.len(), 16, "{id}");
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+        assert_eq!(id, compiler_build_id(), "stable within one process");
+    }
 
     #[test]
     fn phase_fingerprint_stable() {
