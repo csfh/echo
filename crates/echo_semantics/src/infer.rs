@@ -51,6 +51,10 @@ struct Env {
     /// stay open so a later float use or call site can settle them, and
     /// default to Int at the end of the file ([`Env::default_numeric`]).
     numeric: Vec<Type>,
+    /// Variables a method was called on (`c.value()` with `c` unknown).
+    /// They stay open so a call site can give them their struct; still open
+    /// at the end of the file, they become `value`.
+    receivers: Vec<Type>,
 }
 
 impl Env {
@@ -70,21 +74,30 @@ impl Env {
             method_receiver: None,
             types: HashMap::new(),
             numeric: Vec::new(),
+            receivers: Vec::new(),
         }
     }
 
-    /// Is `v` a pending numeric variable?
-    fn is_numeric_var(&self, v: VarId) -> bool {
+    /// Is `v` still waiting for a use or call site to settle it (a number, or
+    /// a struct a field was read from)?
+    fn is_open_var(&self, v: VarId) -> bool {
         self.numeric
             .iter()
+            .chain(&self.receivers)
             .any(|n| matches!(self.apply(n), Type::Var(w) if w == v))
     }
 
-    /// Numbers nothing settled are integers (the untagged default).
-    fn default_numeric(&mut self) {
-        for n in std::mem::take(&mut self.numeric) {
-            if let Type::Var(v) = self.apply(&n) {
-                self.subst.insert(v, Type::Int);
+    /// End of file: numbers nothing settled are integers (the untagged
+    /// default); receivers nothing settled are dynamic `value`s.
+    fn default_open(&mut self) {
+        for (open, default) in [
+            (std::mem::take(&mut self.numeric), Type::Int),
+            (std::mem::take(&mut self.receivers), Type::Value),
+        ] {
+            for n in open {
+                if let Type::Var(v) = self.apply(&n) {
+                    self.subst.insert(v, default.clone());
+                }
             }
         }
     }
@@ -209,7 +222,7 @@ pub fn infer_file(file: &File, modules: &[ImportedModule]) -> (Diagnostics, Type
     for stmt in &file.stmts {
         infer_stmt(&mut env, stmt);
     }
-    env.default_numeric();
+    env.default_open();
     let exprs = env
         .types
         .iter()
@@ -233,7 +246,7 @@ pub fn infer_last_expr_type(file: &File, modules: &[ImportedModule]) -> Option<T
         infer_stmt(&mut env, stmt);
     }
     let ty = infer_expr(&mut env, expr);
-    env.default_numeric();
+    env.default_open();
     Some(env.apply(&ty))
 }
 
@@ -789,8 +802,9 @@ fn effect_unwrap_ret(env: &Env, t: Type) -> Type {
 ///   must not freeze the caller's element kind to `value`).
 fn pin_free_param_vars(env: &mut Env, t: &Type) {
     match env.apply(t) {
-        // A parameter used in arithmetic is a number, not a dynamic value.
-        Type::Var(v) if env.is_numeric_var(v) => {}
+        // A parameter used in arithmetic is a number, and one used with `.f`
+        // is a struct: not dynamic values. Call sites settle them.
+        Type::Var(v) if env.is_open_var(v) => {}
         Type::Var(v) => {
             env.subst.insert(v, Type::Value);
         }
@@ -1341,6 +1355,13 @@ fn infer_callee(env: &mut Env, expr: &Expr) -> Type {
             }
         }
         let bty = infer_expr(env, base);
+        // A method body is chosen at compile time, so the receiver must have
+        // one struct: keep it open for a call site to give it (`read(o)` makes
+        // `c` in `c.value()` an `other`). Plain field reads stay dynamic
+        // (fields are looked up by name, so `x.handle` works on any struct).
+        if let Type::Var(_) = env.apply(&bty) {
+            env.receivers.push(bty.clone());
+        }
         return field_type(env, &bty, &field.name, *span);
     }
     infer_expr(env, expr)
@@ -1396,11 +1417,7 @@ fn field_type(env: &mut Env, base: &Type, field: &str, span: Span) -> Type {
             Type::Error
         }
         Type::Module => Type::Unknown,
-        Type::Var(_) | Type::Unknown => {
-            let v = env.fresh();
-            // cannot constrain struct yet
-            v
-        }
+        Type::Var(_) | Type::Unknown => env.fresh(),
         Type::Value => {
             env.diags.push(
                 Diagnostic::error(format!("no field `{field}` on `value`"))

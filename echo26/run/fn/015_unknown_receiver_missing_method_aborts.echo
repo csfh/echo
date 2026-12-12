@@ -1,6 +1,5 @@
-; The receiver's struct type is not known statically (it comes from a function value call), so `v.len()`
-; is a call through a function field. `counter` has no `len`: that must stop the program with a message,
-; never evaluate to a silent 0.
+; `ask`'s `f` returns a `counter`, so `v.len()` is a method call on a `counter`, which has no
+; `len`. That must stop the build with a message, never evaluate to a silent 0.
 / std/io
 
 % counter {

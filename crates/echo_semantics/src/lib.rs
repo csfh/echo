@@ -187,6 +187,24 @@ mod tests {
         assert!(c.iter().any(|x| x == "sem-type-mismatch"), "{c:?}");
     }
 
+    /// A parameter a method is called on takes its struct from the call site;
+    /// one body cannot serve two structs. Plain field reads stay dynamic.
+    #[test]
+    fn method_receiver_param_takes_one_struct() {
+        let shapes = "% a {\n  ~ n = 1\n  $ get = () {\n    ^ .n\n  }\n}\n% b {\n  ~ n = 2\n  $ get = () {\n    ^ .n\n  }\n}\n";
+        let one = format!("{shapes}$ read = (x) {{\n  ^ x.get()\n}}\n$ v = read(b {{}})\n");
+        assert!(codes(&one).is_empty(), "{:?}", codes(&one));
+        let two = format!(
+            "{shapes}$ read = (x) {{\n  ^ x.get()\n}}\n$ v = read(a {{}})\n$ w = read(b {{}})\n"
+        );
+        let c = codes(&two);
+        assert!(c.iter().any(|x| x == "sem-type-mismatch"), "{c:?}");
+        let field = format!(
+            "{shapes}$ peek = (x) {{\n  ^ x.n\n}}\n$ v = peek(a {{}})\n$ w = peek(b {{}})\n"
+        );
+        assert!(codes(&field).is_empty(), "{:?}", codes(&field));
+    }
+
     /// With no float use, the open number kind defaults to Int.
     #[test]
     fn open_numbers_default_to_int() {

@@ -1,6 +1,6 @@
 ; One callee reached from two type arms with DIFFERENT struct types: its parameter has no single
-; static type, so the method call in it cannot be resolved. It must stop with a message, never
-; dispatch to one of the types' methods for the other's value.
+; static type, so the method call in it cannot be resolved. The checker rejects the second struct
+; at its call site; it must never dispatch to one type's method for the other's value.
 / std/io
 
 % circle {

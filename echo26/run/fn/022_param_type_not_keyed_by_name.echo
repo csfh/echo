@@ -1,0 +1,25 @@
+/ std/io
+/ std/str
+
+% counter {
+    ~ n = 99
+}
+@ counter {
+    $ value = () {
+        ^ .n
+    }
+}
+% other {
+    ~ n = 1
+}
+@ other {
+    $ value = () {
+        ^ .n + 1000
+    }
+}
+$ read = (c) {
+    ^ c.value()
+}
+$ c = counter {}
+$ o = other {}
+io.print(str.from_int(read(o)))

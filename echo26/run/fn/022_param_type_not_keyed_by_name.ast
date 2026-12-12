@@ -1,0 +1,55 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct counter
+    bind_tilde
+      name n
+      number 99
+  struct_ext counter
+    bind_dollar
+      name value
+      fn
+        return
+          field n
+            receiver
+  struct other
+    bind_tilde
+      name n
+      number 1
+  struct_ext other
+    bind_dollar
+      name value
+      fn
+        return
+          binary Add
+            field n
+              receiver
+            number 1000
+  bind_dollar
+    name read
+    fn
+      param c
+      return
+        call
+          field value
+            name c
+  bind_dollar
+    name c
+    struct_lit counter
+  bind_dollar
+    name o
+    struct_lit other
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name read
+          name o

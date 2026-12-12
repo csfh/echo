@@ -635,6 +635,26 @@ $ y = add(1, 2)         ; error: expected `f64`, found `i64`
   userland only sees **struct refs** (plus ordinary values) — never bare socket
   handles as a language type. Typing uses normal struct return / match refine.
 - See `docs/stdlib.md` § Runtime vs std surface.
+- A method body is chosen at compile time, so a parameter a method is called
+  on has **one** struct, given by its call sites. Field reads are looked up by
+  name and work on any struct:
+
+```echo
+$ read = (x) {
+    ^ x.get()          ; x's struct comes from the call site
+}
+$ peek = (x) {
+    ^ x.n              ; any struct with an `n` field
+}
+$ v = read(a {})
+$ w = read(b {})       ; error: expected `a`, found `b`
+```
+
+**Gap (2026-12-11):** imported functions export only leaf return kinds, so a
+struct made in another module (`map.new()`, `tcp.listen(…)`) has no checker
+type in the importer. Method dispatch on such values still falls back to the
+name-keyed struct map in `echo_mir` (`struct_type_of_expr`). The fallback goes
+once exports carry full types.
 
 ### Named-struct return unions (locked)
 

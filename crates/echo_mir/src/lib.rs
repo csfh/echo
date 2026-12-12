@@ -3114,7 +3114,13 @@ fn lower_expr_untyped(
         } => {
             // Prefer true methods (recv + mangled body). Else treat as field
             // holding a function value: load field, indirect call (no recv inject).
-            let struct_name = struct_type_of_expr(receiver, methods, fields, field_types, type_env);
+            // The checker's type of the receiver decides; the name-keyed
+            // env only fills in where the checker has no struct (it leaked a
+            // top-level `c`'s struct into a parameter also named `c`).
+            let struct_name = match types.of(receiver.span) {
+                Some(Type::Named(st)) => Some(st.clone()),
+                _ => struct_type_of_expr(receiver, methods, fields, field_types, type_env),
+            };
             let method_target = struct_name
                 .as_ref()
                 .and_then(|st| methods.get(st).and_then(|m| m.get(method)).cloned());
