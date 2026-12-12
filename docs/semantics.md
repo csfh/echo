@@ -672,12 +672,23 @@ Struct names are unique in a program, so member types live in one registry
 filled as files are checked (dependencies first). A struct met only as a
 result (`lis.accept()` returns a `conn`) still has its methods typed.
 
-**Gap (2026-12-11):** a parameter used only through field reads (`s.db.get(k)`)
-is a dynamic `value` to the checker, even when every call site passes one
-struct. `echo_mir` still recovers those from call sites with a name-keyed
-struct map (`struct_type_of_expr`). Closing this needs deferred member
-constraints in the checker; mentat's `store` is the case that still depends on
-the fallback.
+A parameter read only through fields (`s.db`) takes any struct, since fields
+are read by name. Its call sites in the same file propose a struct, including
+calls that forward it through another function. If they all pass the same
+`%` struct, the parameter is that struct and `s.db.get(k)` has `db`'s method
+types. Otherwise it is a dynamic `value`:
+
+```echo
+$ size = (s) {
+    ^ s.db.len()       ; s is a store: every call passes one
+}
+$ peek = (x) {
+    ^ x.n              ; called with an `a` and a `b`: x is a value
+}
+```
+
+The file's exported types close before its `std/test` suites run; a helper
+only the suites call is settled by them.
 
 ### Named-struct return unions (locked)
 

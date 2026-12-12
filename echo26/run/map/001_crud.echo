@@ -23,7 +23,7 @@ io.print(str.from_int(m.len()))
         io.print("miss")
     }
 }
-io.print(str.from_int(m.has(8)))
+io.print(str.from_debug(m.has(8)))
 $ idx = map.from_indexed([10, 20])
 | idx.get(1) {
     $ v {

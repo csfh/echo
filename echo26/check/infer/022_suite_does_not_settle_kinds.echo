@@ -1,5 +1,6 @@
 ; A `std/test` suite is checked against the file's closed export types; it does not
-; settle them. `add` has no float use outside the suite, so it is an int function.
+; settle them. `add` is exported and has no float use outside the suite, so it is an int
+; function (a helper the file does not export is settled by its suites).
 / std/test
 
 $ add = (a, b) {
@@ -8,3 +9,5 @@ $ add = (a, b) {
 test.it("floats", () {
     $ n = add(1.5, 2.5)
 })
+
+\ add

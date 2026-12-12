@@ -1,0 +1,21 @@
+; A parameter read only through fields gets its struct from its call sites (here through a
+; forwarding function), so `s.part.twice()` dispatches to `inner.twice` from the checker's types.
+/ std/io
+/ std/str
+
+% inner {
+    ~ k = 21
+    $ twice = () {
+        ^ .k * 2
+    }
+}
+% outer {
+    $ part
+}
+$ size = (s) {
+    ^ s.part.twice()
+}
+$ measure = (o) {
+    ^ size(o)
+}
+io.print(str.from_int(measure(outer { part: inner {} })))

@@ -36,4 +36,6 @@ number
 r_paren
 r_brace
 r_paren
+leader_backslash
+ident
 eof

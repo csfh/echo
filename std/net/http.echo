@@ -82,11 +82,8 @@ $ status_reason = (code) {
     ^ "OK"
 }
 
+; Byte length of a body that is a string or bytes (`str.len` counts bytes for both).
 $ body_len = (body) {
-    $ n = bytes.len(body)
-    ? n > 0 {
-        ^ n
-    }
     ^ str.len(body)
 }
 

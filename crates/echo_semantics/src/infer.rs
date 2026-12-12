@@ -55,6 +55,15 @@ struct Env {
     /// They stay open so a call site can give them their struct; still open
     /// at the end of the file, they become `value`.
     receivers: Vec<Type>,
+    /// Variables a field was read from (`s.db` with `s` unknown). Fields are
+    /// looked up by name, so these take any struct: call sites only propose
+    /// one (see `candidates`).
+    field_bases: Vec<Type>,
+    /// `x.f` read before `x`'s struct was known: (`x`, `f`, the read's type).
+    /// Resolved once `x` is a struct.
+    pending_fields: Vec<(Type, String, Type, Span)>,
+    /// Field-read parameter → the argument types its call sites passed.
+    candidates: Vec<(VarId, Type)>,
 }
 
 impl Env {
@@ -75,6 +84,9 @@ impl Env {
             types: HashMap::new(),
             numeric: Vec::new(),
             receivers: Vec::new(),
+            field_bases: Vec::new(),
+            pending_fields: Vec::new(),
+            candidates: Vec::new(),
         }
     }
 
@@ -84,13 +96,97 @@ impl Env {
         self.numeric
             .iter()
             .chain(&self.receivers)
+            .chain(&self.field_bases)
             .any(|n| matches!(self.apply(n), Type::Var(w) if w == v))
     }
 
+    /// Is `v` read with `.f` but neither called with `.m(…)` nor used as a
+    /// number? Then call sites propose its struct instead of unifying.
+    fn is_field_only(&self, v: VarId) -> bool {
+        let is = |list: &[Type]| {
+            list.iter()
+                .any(|n| matches!(self.apply(n), Type::Var(w) if w == v))
+        };
+        is(&self.field_bases) && !is(&self.receivers) && !is(&self.numeric)
+    }
+
+    /// Settle field-read parameters from their call sites and resolve field
+    /// reads whose base became a struct, until nothing changes.
+    ///
+    /// A parameter every call site passes the same `%` struct to is that
+    /// struct (`execute(state, …)` inside a `% store` arm makes `s.db` the
+    /// `store`'s `db`). Two structs, or anything else, make it a dynamic
+    /// `value`: its fields are still read by name.
+    fn settle_fields(&mut self) {
+        loop {
+            let mut progress = false;
+            let mut by_var: Vec<(VarId, Vec<Type>)> = Vec::new();
+            for (v, t) in &self.candidates {
+                if !matches!(self.apply(&Type::Var(*v)), Type::Var(w) if w == *v) {
+                    continue;
+                }
+                let t = self.apply(t);
+                match by_var.iter_mut().find(|(w, _)| w == v) {
+                    Some((_, ts)) => ts.push(t),
+                    None => by_var.push((*v, vec![t])),
+                }
+            }
+            for (v, ts) in by_var {
+                if ts.iter().any(|t| matches!(t, Type::Var(_))) {
+                    continue;
+                }
+                let one = match ts.first() {
+                    Some(Type::Named(n)) if ts.iter().all(|t| t == &ts[0]) => {
+                        Type::Named(n.clone())
+                    }
+                    _ => Type::Value,
+                };
+                self.subst.insert(v, one);
+                progress = true;
+            }
+            let pending = std::mem::take(&mut self.pending_fields);
+            for (base, field, read, span) in pending {
+                match self.apply(&base) {
+                    Type::Var(_) => self.pending_fields.push((base, field, read, span)),
+                    b @ (Type::Named(_) | Type::Anon(_)) => {
+                        let t = field_type(self, &b, &field, span);
+                        self.unify(&read, &t, span);
+                        progress = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+    }
+
+    /// Give each open variable in `vars` its default now (see `default_open`).
+    fn close_vars(&mut self, vars: &[VarId]) {
+        for v in vars {
+            if !matches!(self.apply(&Type::Var(*v)), Type::Var(w) if w == *v) {
+                continue;
+            }
+            let has = |list: &[Type]| {
+                list.iter()
+                    .any(|n| matches!(self.apply(n), Type::Var(w) if w == *v))
+            };
+            if has(&self.numeric) {
+                self.subst.insert(*v, Type::Int);
+            } else if has(&self.receivers) || has(&self.field_bases) {
+                self.subst.insert(*v, Type::Value);
+            }
+        }
+    }
+
     /// End of file: numbers nothing settled are integers (the untagged
-    /// default); receivers nothing settled are dynamic `value`s.
+    /// default); receivers and field bases nothing settled are dynamic
+    /// `value`s.
     fn default_open(&mut self) {
+        self.settle_fields();
         for (open, default) in [
+            (std::mem::take(&mut self.field_bases), Type::Value),
             (std::mem::take(&mut self.numeric), Type::Int),
             (std::mem::take(&mut self.receivers), Type::Value),
         ] {
@@ -196,8 +292,21 @@ pub fn infer_file(
         }
     }
     // The file's own uses have settled what they can: close the types it
-    // exports, then check its suites against them.
-    env.default_open();
+    // exports, then check its suites against them. Helpers only the suites
+    // call stay open, so the suites settle those.
+    env.settle_fields();
+    let mut exported_vars = Vec::new();
+    for name in exported_names(file) {
+        if let Some(t) = env.lookup(name) {
+            collect_vars(&env.apply(&t), &mut exported_vars);
+        }
+        if let Some(members) = env.structs.get(name) {
+            for t in members.values() {
+                collect_vars(&env.apply(t), &mut exported_vars);
+            }
+        }
+    }
+    env.close_vars(&exported_vars);
     let exports = export_types(&env, file);
     for stmt in suite_calls {
         infer_stmt(&mut env, stmt);
@@ -209,6 +318,14 @@ pub fn infer_file(
         .map(|(span, ty)| (*span, env.subst.apply(ty)))
         .collect();
     (env.diags, TypeTable { exprs }, exports)
+}
+
+/// Names in the file's `\\ a, b` export lists.
+fn exported_names(file: &File) -> impl Iterator<Item = &str> {
+    file.stmts.iter().flat_map(|s| match s {
+        Stmt::Export(e) => e.names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    })
 }
 
 /// A top-level call into the `std/test` module (`test.it(…)`, `test.bench(…)`).
@@ -1031,8 +1148,24 @@ fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
                     }
                     for (i, arg) in args.iter().enumerate() {
                         let at = infer_expr(env, arg);
-                        if let Some(p) = params.get(i) {
-                            env.unify(p, &at, arg.span());
+                        let Some(p) = params.get(i) else {
+                            continue;
+                        };
+                        match env.apply(p) {
+                            // A field-read parameter takes any struct: this
+                            // call only proposes one (`settle_fields`).
+                            Type::Var(v) if env.is_field_only(v) => {
+                                // Forwarding an unknown (`drop(s, k)` inside
+                                // `del_keys = (s, …)`) keeps it open too: its
+                                // own call sites settle both.
+                                if let Type::Var(_) = env.apply(&at) {
+                                    env.field_bases.push(at.clone());
+                                }
+                                env.candidates.push((v, at));
+                            }
+                            _ => {
+                                env.unify(p, &at, arg.span());
+                            }
                         }
                     }
                     effect_unwrap_ret(env, env.apply(&ret))
@@ -1472,7 +1605,15 @@ fn field_type(env: &mut Env, base: &Type, field: &str, span: Span) -> Type {
             Type::Error
         }
         Type::Module => Type::Unknown,
-        Type::Var(_) | Type::Unknown => env.fresh(),
+        Type::Var(_) => {
+            // Which struct is not known yet: read the field once it is.
+            env.field_bases.push(base.clone());
+            let read = env.fresh();
+            env.pending_fields
+                .push((base.clone(), field.to_string(), read.clone(), span));
+            read
+        }
+        Type::Unknown => env.fresh(),
         Type::Value => {
             env.diags.push(
                 Diagnostic::error(format!("no field `{field}` on `value`"))

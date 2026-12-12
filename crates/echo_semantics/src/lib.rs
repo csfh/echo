@@ -474,11 +474,14 @@ mod tests {
     }
 
     /// A file's `std/test` suites are checked against its export types; they
-    /// do not decide them. Any other call site in the file does.
+    /// do not decide them. A helper the file does not export is settled by the
+    /// suites that call it. Without the suite flag, the suite is an ordinary
+    /// call site.
     #[test]
     fn suites_do_not_settle_export_types() {
-        let src =
+        let body =
             "$ add = (a, b) {\n  ^ a + b\n}\ntest.it(\"t\", () {\n  $ n = add(1.5, 2.5)\n})\n";
+        let exported = format!("{body}\\ add\n");
         let it = |suite| {
             let t = export("it", BindingKind::Immutable, None);
             module(
@@ -490,14 +493,41 @@ mod tests {
                 }],
             )
         };
-        let (codes, x) = exports_of(src, &[it(true)], &StructTypes::new());
+        let none = StructTypes::new();
+        let (codes, x) = exports_of(&exported, &[it(true)], &none);
         assert_eq!(x.binds["add"], func(vec![Type::Int, Type::Int], Type::Int));
         assert!(codes.iter().any(|c| c == "sem-type-mismatch"), "{codes:?}");
-        let (codes, x) = exports_of(src, &[it(false)], &StructTypes::new());
-        assert_eq!(
-            x.binds["add"],
-            func(vec![Type::Float, Type::Float], Type::Float)
+        let floats = func(vec![Type::Float, Type::Float], Type::Float);
+        let (codes, _) = exports_of(body, &[it(true)], &none);
+        assert!(
+            codes.is_empty(),
+            "an unexported helper is settled by its suite: {codes:?}"
         );
+        let (codes, x) = exports_of(&exported, &[it(false)], &none);
+        assert_eq!(x.binds["add"], floats);
+        assert!(codes.is_empty(), "{codes:?}");
+    }
+
+    /// A parameter read only through fields takes the one struct its call
+    /// sites pass (also through a forwarding function), and its field reads
+    /// then have that struct's member types. Two structs make it a dynamic
+    /// `value`, not an error: fields are read by name.
+    #[test]
+    fn field_read_params_take_their_struct_from_call_sites() {
+        let shapes = "% a {\n  ~ n = 1\n}\n% b {\n  ~ n = \"x\"\n}\n";
+        let none = StructTypes::new();
+        let one = format!(
+            "{shapes}$ peek = (x) {{\n  ^ x.n\n}}\n$ fwd = (y) {{\n  ^ peek(y)\n}}\n$ v = fwd(a {{}}) + 1.5\n"
+        );
+        let (codes, _) = exports_of(&one, &[], &none);
+        assert!(
+            codes.iter().any(|c| c == "sem-type-mismatch"),
+            "x.n is a's int: {codes:?}"
+        );
+        let two = format!(
+            "{shapes}$ peek = (x) {{\n  ^ x.n\n}}\n$ v = peek(a {{}})\n$ w = peek(b {{}})\n"
+        );
+        let (codes, _) = exports_of(&two, &[], &none);
         assert!(codes.is_empty(), "{codes:?}");
     }
 

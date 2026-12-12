@@ -166,22 +166,13 @@ shape or lowering meaning changes ([`incremental.md`](incremental.md)).
 
 ### Receiver type, return types, and what a method call may fall back to
 
-> **Known bug (silent wrong dispatch).** A free function's parameter type is inferred from its
-> call sites, but the local type environment is keyed by **variable name** and leaks across
-> functions: a top-level `$ c = counter { … }` types a parameter that is also named `c`, even in a
-> function that is called with a different struct (`read(o)` with an `other` then calls
-> `counter.value` on it and returns a wrong value). Rename the top-level variable and the same
-> program stops with "not a method of this value". Pre-existing; not yet fixed. A callee reached
-> from type arms with different struct types is left untyped and fails clearly (e26 `fn/021`).
-
-A method is resolved from the receiver's `%` type. A function's returned struct
-type (`HirBody::returns_structs`) is inferred from its `^` values: a struct
-literal, a call to a function with a known struct type (**including an imported
-`module.fn()`**), or a local bound to one. HIR does this per module;
-`echo_mir::refine_cross_module_returns` repeats it over the whole program (run by
-the pipeline and the playground host before `lower_program`) so imported calls
-and chains of functions resolve. Methods that return the receiver (`^ .`) keep
-their own typing.
+A method is resolved from the **checker's** type of the receiver
+(`TypeTable`): `x.m()` calls `T.m` when the checker types `x` as `% T`. The
+checker gets struct types from struct literals, typed imports, one struct
+registry for the program, and call sites (see *Method typing vs runtime* in
+`docs/semantics.md`). Nothing is keyed by variable name, so a top-level
+`$ c = counter { … }` no longer types an unrelated parameter `c` (e26
+`fn/022`).
 
 When no method matches, `b.f(args)` may only mean *call the function stored in
 field `f`*:

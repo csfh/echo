@@ -3139,12 +3139,10 @@ fn lower_expr_untyped(
         } => {
             // Prefer true methods (recv + mangled body). Else treat as field
             // holding a function value: load field, indirect call (no recv inject).
-            // The checker's type of the receiver decides; the name-keyed
-            // env only fills in where the checker has no struct (it leaked a
-            // top-level `c`'s struct into a parameter also named `c`).
+            // The checker's type of the receiver decides which body runs.
             let struct_name = match types.of(receiver.span) {
                 Some(Type::Named(st)) => Some(st.clone()),
-                _ => struct_type_of_expr(receiver, methods, fields, field_types, type_env),
+                _ => None,
             };
             let method_target = struct_name
                 .as_ref()
@@ -4476,427 +4474,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn method_resolve_uses_semantic_struct_env() {
-        use echo_hir::{HirExpr, HirExprKind, HirModule, HirStmt};
-        use echo_semantics::{BindingKind, ValueKind};
-        use echo_source::{BytePos, SourceId, Span};
-
-        let span = Span::new(SourceId::from_u32(0), BytePos(0), BytePos(1));
-        let path = PathBuf::from("/tmp/m.echo");
-        let mut semantic = SemanticModel::new();
-        semantic.introduce(
-            "c",
-            BindingKind::Immutable,
-            ValueKind::Struct {
-                name: "counter".into(),
-            },
-            span,
-        );
-        let mut methods = HashMap::new();
-        let mut counter_m = HashMap::new();
-        counter_m.insert("inc".into(), "counter_inc".into());
-        methods.insert("counter".into(), counter_m);
-
-        // Top-level only uses MethodCall on name `c` — must resolve via semantic
-        // value_struct without re-seeing a StructLit in the same block.
-        let hir = HirModule {
-            entry: vec![HirStmt::Expr(HirExpr {
-                kind: HirExprKind::MethodCall {
-                    receiver: Box::new(HirExpr {
-                        kind: HirExprKind::Name("c".into()),
-
-                        span,
-                    }),
-
-                    method: "inc".into(),
-
-                    args: vec![],
-                },
-                span,
-            })],
-            bodies: vec![echo_hir::HirBody {
-                symbol: "counter_inc".into(),
-                params: vec![echo_hir::RECV_PARAM.into()],
-                body: vec![HirStmt::Return {
-                    value: Some(HirExpr {
-                        kind: HirExprKind::Int {
-                            value: 0,
-                            width: None,
-                        },
-                        span,
-                    }),
-                    span,
-                }],
-                return_shape: ReturnShape::Plain,
-                receiver_struct: Some("counter".into()),
-                method_name: Some("inc".into()),
-                returns_receiver: false, // test
-                returns_structs: vec![],
-                span,
-            }],
-            methods,
-            struct_fields: Default::default(),
-            import_modules: Default::default(),
-        };
-
-        let input = ModuleLowerInput {
-            types: TypeTable::default(),
-            path: path.clone(),
-            hir,
-            semantic,
-            imports: HashMap::new(),
-            exports: vec![],
-        };
-        let lowered = lower_program(path, &[input]);
-        assert_eq!(
-            lowered.diagnostics.error_count(),
-            0,
-            "{:?}",
-            lowered.diagnostics.items()
-        );
-        let top = lowered
-            .program
-            .functions
-            .iter()
-            .find(|f| f.name == "__toplevel")
-            .expect("toplevel");
-        let has_call = top.body.iter().any(|s| match s {
-            MirStmt::Eval(MirExpr::Call {
-                target: CallTarget::Function { name, .. },
-                ..
-            }) => name == "counter_inc",
-            _ => false,
-        });
-        assert!(
-            has_call,
-            "expected method → counter_inc; body={:?}",
-            top.body
-        );
-    }
-
-    #[test]
-    fn graph_methods_resolve_across_modules() {
-        use echo_hir::{HirBody, HirExpr, HirExprKind, HirModule, HirStmt};
-        use echo_semantics::{BindingKind, ValueKind};
-        use echo_source::{BytePos, SourceId, Span};
-
-        let span = Span::new(SourceId::from_u32(0), BytePos(0), BytePos(1));
-        let primary = PathBuf::from("/tmp/primary.echo");
-        let ops = PathBuf::from("/tmp/ops.echo");
-        let entry = PathBuf::from("/tmp/entry.echo");
-
-        let mut primary_methods = HashMap::new();
-        let mut pm = HashMap::new();
-        pm.insert("get".into(), "__m_counter_get".into());
-        primary_methods.insert("counter".into(), pm);
-
-        let primary_hir = HirModule {
-            entry: vec![],
-            bodies: vec![HirBody {
-                symbol: "__m_counter_get".into(),
-                params: vec![echo_hir::RECV_PARAM.into()],
-                body: vec![HirStmt::Return {
-                    value: Some(HirExpr {
-                        kind: HirExprKind::Int {
-                            value: 7,
-                            width: None,
-                        },
-                        span,
-                    }),
-                    span,
-                }],
-                return_shape: ReturnShape::Plain,
-                receiver_struct: Some("counter".into()),
-                method_name: Some("inc".into()),
-                returns_receiver: false, // test
-                returns_structs: vec![],
-                span,
-            }],
-            struct_fields: Default::default(),
-            methods: primary_methods,
-            import_modules: Default::default(),
-        };
-
-        let mut ops_methods = HashMap::new();
-        let mut om = HashMap::new();
-        om.insert("inc".into(), "__m_counter_inc".into());
-        ops_methods.insert("counter".into(), om);
-
-        let ops_hir = HirModule {
-            entry: vec![],
-            bodies: vec![HirBody {
-                symbol: "__m_counter_inc".into(),
-                params: vec![echo_hir::RECV_PARAM.into()],
-                body: vec![HirStmt::Return {
-                    value: Some(HirExpr {
-                        kind: HirExprKind::Int {
-                            value: 8,
-                            width: None,
-                        },
-                        span,
-                    }),
-                    span,
-                }],
-                return_shape: ReturnShape::Plain,
-                receiver_struct: Some("counter".into()),
-                method_name: Some("inc".into()),
-                returns_receiver: false, // test
-                returns_structs: vec![],
-                span,
-            }],
-            struct_fields: Default::default(),
-            methods: ops_methods,
-            import_modules: Default::default(),
-        };
-
-        let mut semantic = SemanticModel::new();
-        semantic.introduce(
-            "c",
-            BindingKind::Immutable,
-            ValueKind::Struct {
-                name: "counter".into(),
-            },
-            span,
-        );
-        let entry_hir = HirModule {
-            entry: vec![
-                HirStmt::Expr(HirExpr {
-                    kind: HirExprKind::MethodCall {
-                        receiver: Box::new(HirExpr {
-                            kind: HirExprKind::Name("c".into()),
-
-                            span,
-                        }),
-
-                        method: "get".into(),
-
-                        args: vec![],
-                    },
-                    span,
-                }),
-                HirStmt::Expr(HirExpr {
-                    kind: HirExprKind::MethodCall {
-                        receiver: Box::new(HirExpr {
-                            kind: HirExprKind::Name("c".into()),
-
-                            span,
-                        }),
-
-                        method: "inc".into(),
-
-                        args: vec![],
-                    },
-                    span,
-                }),
-            ],
-            bodies: vec![],
-            struct_fields: Default::default(),
-            methods: HashMap::new(),
-            import_modules: Default::default(),
-        };
-
-        let lowered = lower_program(
-            entry.clone(),
-            &[
-                ModuleLowerInput {
-                    types: TypeTable::default(),
-                    path: primary.clone(),
-                    hir: primary_hir,
-                    semantic: SemanticModel::new(),
-                    imports: HashMap::new(),
-                    exports: vec!["counter".into()],
-                },
-                ModuleLowerInput {
-                    types: TypeTable::default(),
-                    path: ops.clone(),
-                    hir: ops_hir,
-                    semantic: SemanticModel::new(),
-                    imports: HashMap::new(),
-                    exports: vec![],
-                },
-                ModuleLowerInput {
-                    types: TypeTable::default(),
-                    path: entry.clone(),
-                    hir: entry_hir,
-                    semantic,
-                    imports: HashMap::new(),
-                    exports: vec![],
-                },
-            ],
-        );
-        assert_eq!(
-            lowered.diagnostics.error_count(),
-            0,
-            "{:?}",
-            lowered.diagnostics.items()
-        );
-        let top = lowered
-            .program
-            .functions
-            .iter()
-            .find(|f| f.name == "__toplevel" && f.module_path == entry)
-            .expect("entry toplevel");
-        let targets: Vec<_> = top
-            .body
-            .iter()
-            .filter_map(|s| match s {
-                MirStmt::Eval(MirExpr::Call {
-                    target: CallTarget::Function { module_path, name },
-                    ..
-                }) => Some((module_path.clone(), name.clone())),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            targets
-                .iter()
-                .any(|(p, n)| p == &primary && n == "__m_counter_get"),
-            "get must target primary module; targets={targets:?}"
-        );
-        assert!(
-            targets
-                .iter()
-                .any(|(p, n)| p == &ops && n == "__m_counter_inc"),
-            "inc must target @ module; targets={targets:?}"
-        );
-    }
-
-    #[test]
-    fn free_fn_param_monomorphic_struct_methods() {
-        // `$ f = (b) { b.get() }` with call `f(x)` where x is `% box` → method resolves.
-        use echo_hir::{HirBody, HirExpr, HirExprKind, HirModule, HirStmt};
-        use echo_semantics::SemanticModel;
-        use echo_source::{BytePos, SourceId, Span};
-
-        let span = Span::new(SourceId::from_u32(0), BytePos(0), BytePos(1));
-        let path = PathBuf::from("/tmp/free_param.echo");
-
-        let mut methods = HashMap::new();
-        let mut box_m = HashMap::new();
-        box_m.insert("get".into(), "box_get".into());
-        methods.insert("box".into(), box_m);
-
-        let hir = HirModule {
-            entry: vec![
-                HirStmt::Bind {
-                    leader: echo_ast::BindLeader::Dollar,
-                    name: "f".into(),
-                    init: Some(HirExpr {
-                        kind: HirExprKind::FnRef {
-                            symbol: "f_body".into(),
-                        },
-                        span,
-                    }),
-                    span,
-                },
-                HirStmt::Bind {
-                    leader: echo_ast::BindLeader::Dollar,
-                    name: "x".into(),
-                    init: Some(HirExpr {
-                        kind: HirExprKind::StructLit {
-                            name: "box".into(),
-                            fields: vec![],
-                        },
-                        span,
-                    }),
-                    span,
-                },
-                HirStmt::Bind {
-                    leader: echo_ast::BindLeader::Dollar,
-                    name: "r".into(),
-                    init: Some(HirExpr {
-                        kind: HirExprKind::Call {
-                            symbol: "f_body".into(),
-                            args: vec![HirExpr {
-                                kind: HirExprKind::Name("x".into()),
-                                span,
-                            }],
-                        },
-                        span,
-                    }),
-                    span,
-                },
-            ],
-            bodies: vec![
-                HirBody {
-                    symbol: "f_body".into(),
-                    params: vec!["b".into()],
-                    body: vec![HirStmt::Return {
-                        value: Some(HirExpr {
-                            kind: HirExprKind::MethodCall {
-                                receiver: Box::new(HirExpr {
-                                    kind: HirExprKind::Name("b".into()),
-                                    span,
-                                }),
-                                method: "get".into(),
-                                args: vec![],
-                            },
-                            span,
-                        }),
-                        span,
-                    }],
-                    return_shape: ReturnShape::Plain,
-                    receiver_struct: None,
-                    method_name: None,
-                    returns_receiver: false,
-                    returns_structs: vec![],
-                    span,
-                },
-                HirBody {
-                    symbol: "box_get".into(),
-                    params: vec![echo_hir::RECV_PARAM.into()],
-                    body: vec![HirStmt::Return {
-                        value: Some(HirExpr {
-                            kind: HirExprKind::Int {
-                                value: 42,
-                                width: None,
-                            },
-                            span,
-                        }),
-                        span,
-                    }],
-                    return_shape: ReturnShape::Plain,
-                    receiver_struct: Some("box".into()),
-                    method_name: Some("get".into()),
-                    returns_receiver: false,
-                    returns_structs: vec![],
-                    span,
-                },
-            ],
-            methods,
-            struct_fields: Default::default(),
-            import_modules: Default::default(),
-        };
-
-        let input = ModuleLowerInput {
-            types: TypeTable::default(),
-            path: path.clone(),
-            hir,
-            semantic: SemanticModel::new(),
-            imports: HashMap::new(),
-            exports: vec![],
-        };
-        let lowered = lower_program(path, &[input]);
-        assert_eq!(
-            lowered.diagnostics.error_count(),
-            0,
-            "{:?}",
-            lowered.diagnostics.items()
-        );
-        let f_body = lowered
-            .program
-            .functions
-            .iter()
-            .find(|f| f.name == "f_body")
-            .expect("f_body");
-        let body_dbg = format!("{:?}", f_body.body);
-        assert!(
-            body_dbg.contains("box_get"),
-            "expected param method → box_get; body={body_dbg}"
-        );
-    }
-
     /// Lower one checked source file the way the pipeline does.
     fn lower_checked(src: &str) -> LoweredProgram {
         let mut map = echo_source::SourceMap::new();
@@ -4913,6 +4490,29 @@ mod tests {
             exports: vec![],
         };
         lower_program(path, &[input])
+    }
+
+    /// A method call dispatches on the checker's type of the receiver: the
+    /// parameter `b` is a `box` because its call site passes one.
+    #[test]
+    fn method_dispatch_reads_the_checker_type() {
+        let lowered = lower_checked(
+            "% box {\n    $ get = () {\n        ^ 42\n    }\n}\n$ f = (b) {\n    ^ b.get()\n}\n$ x = f(box {})\n",
+        );
+        assert_eq!(
+            lowered.diagnostics.error_count(),
+            0,
+            "{:?}",
+            lowered.diagnostics.items()
+        );
+        let f = lowered
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name.ends_with("f_body") || f.name == "f")
+            .map(|f| format!("{:?}", f.body))
+            .unwrap_or_default();
+        assert!(f.contains("box_get"), "f must call box.get: {f}");
     }
 
     /// e26 run/fn/015 only sees a failed build; this pins the reason: the

@@ -23,4 +23,4 @@ io.print(str.from_int(m.len()))
         io.print("miss 1")
     }
 }
-io.print(str.from_int(m.has("1")))
+io.print(str.from_debug(m.has("1")))

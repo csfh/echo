@@ -1,0 +1,51 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct inner
+    bind_tilde
+      name k
+      number 21
+    bind_dollar
+      name twice
+      fn
+        return
+          binary Mul
+            field k
+              receiver
+            number 2
+  struct outer
+    bind_dollar
+      name part
+  bind_dollar
+    name size
+    fn
+      param s
+      return
+        call
+          field twice
+            field part
+              name s
+  bind_dollar
+    name measure
+    fn
+      param o
+      return
+        call
+          name size
+          name o
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name measure
+          struct_lit outer
+            field part
+              struct_lit inner
