@@ -844,8 +844,10 @@ fn light_infer(e: &MirExpr, reprs: &HashMap<String, MirRepr>) -> MirRepr {
             use echo_ast::BinaryOp::*;
             match op {
                 Add | Sub | Mul | Div | Rem if lr == rr && lr.is_native_int() => lr,
-                Add | Sub | Mul | Div | Rem if lr == MirRepr::Float32 && rr == MirRepr::Float32 => {
-                    MirRepr::Float32
+                Add | Sub | Mul | Div | Rem
+                    if lr == rr && matches!(lr, MirRepr::Float32 | MirRepr::Float64) =>
+                {
+                    lr
                 }
                 BitAnd | BitOr | BitXor | Shl | Shr if lr == rr && lr.is_native_int() => lr,
                 Add | Sub if lr == MirRepr::Duration && rr == MirRepr::Duration => {

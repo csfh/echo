@@ -1,0 +1,18 @@
+/ std/io
+/ std/str
+
+% acc {
+    ~ total = 0.0
+}
+
+@ acc {
+    $ add = (v) {
+        ~ .total = .total + v
+        ^ .
+    }
+}
+
+~ a = acc {}
+a.add(1.25)
+a.add(1.25)
+io.print(str.from_float(a.total))

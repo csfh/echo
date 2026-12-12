@@ -3616,11 +3616,15 @@ fn emit_expr_as<'ctx>(
     match expr {
         MirExpr::BoxValue { value, from } => {
             let v = emit_expr_as(cx, value, *from)?;
-            Some(box_value(cx, v, *from)?.as_basic_value_enum())
+            let boxed = box_value(cx, v, *from)?.as_basic_value_enum();
+            coerce_basic(cx, boxed, MirRepr::Boxed, want)
         }
         MirExpr::UnboxValue { value, to } => {
             let v = emit_expr_as(cx, value, MirRepr::Boxed)?;
-            unbox_value(cx, v, *to)
+            // Callers ask for a representation (an `i64` slot for a store or a
+            // call argument); the unboxed value must be converted to it.
+            let native = unbox_value(cx, v, *to)?;
+            coerce_basic(cx, native, *to, want)
         }
         MirExpr::Call { ret, .. } if ret.is_tagged() => {
             cx.diags.push(

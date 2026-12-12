@@ -7,19 +7,25 @@
 //! to it and every use of it is typed scalar; missing or open types mean "maybe
 //! a handle", which keeps the old conservative ownership ops.
 //!
-//! Floats are not scalars here: today a float can travel boxed as a heap handle.
+//! Floats are not scalars here: a float can still travel boxed as a heap
+//! handle. The same walk records which names are always floats, so lowering can
+//! unbox a float that arrives boxed (a parameter) where it is bound.
 
 use std::collections::{HashMap, HashSet};
 
 use echo_hir::{HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirStmt};
 use echo_semantics::{Type, TypeTable};
 
-/// Scalar facts for one body, consumed by [`crate::inject_lifetime`].
+use crate::MirRepr;
+
+/// Checker facts for one body, consumed by lowering and [`crate::inject_lifetime`].
 #[derive(Debug, Clone, Default)]
 pub struct BodyTypes {
     scalar_names: HashSet<String>,
     /// Every valued `^` returns a scalar.
     scalar_return: bool,
+    /// Names whose every value and use is typed float, with the native repr.
+    float_names: HashMap<String, MirRepr>,
 }
 
 impl BodyTypes {
@@ -27,6 +33,12 @@ impl BodyTypes {
     #[must_use]
     pub fn is_scalar(&self, name: &str) -> bool {
         self.scalar_names.contains(name)
+    }
+
+    /// The native float repr of `name`, when it is always a float.
+    #[must_use]
+    pub fn float_repr(&self, name: &str) -> Option<MirRepr> {
+        self.float_names.get(name).copied()
     }
 
     /// True when every value this body returns with `^` is a scalar.
@@ -47,9 +59,14 @@ impl BodyTypes {
         Self {
             scalar_names: w
                 .names
-                .into_iter()
+                .iter()
                 .filter(|(_, e)| e.is_scalar())
-                .map(|(n, _)| n)
+                .map(|(n, _)| n.clone())
+                .collect(),
+            float_names: w
+                .names
+                .iter()
+                .filter_map(|(n, e)| Some((n.clone(), e.float_repr()?)))
                 .collect(),
             scalar_return: w.returns.is_scalar(),
         }
@@ -73,24 +90,46 @@ fn is_scalar_type(t: &Type) -> bool {
     )
 }
 
+fn float_repr_of(t: &Type) -> Option<MirRepr> {
+    match t {
+        Type::Float => Some(MirRepr::Float64),
+        Type::Float32 => Some(MirRepr::Float32),
+        _ => None,
+    }
+}
+
+/// Everything known about one name: each typed value or use adds to it, and
+/// a missing type (`None`) counts against every fact.
 #[derive(Debug, Default, Clone, Copy)]
 struct Evidence {
     seen: bool,
     all_scalar: bool,
+    /// The float repr every piece agreed on; `None` once one disagrees.
+    float: Option<MirRepr>,
 }
 
 impl Evidence {
-    fn add(&mut self, scalar: bool) {
-        self.all_scalar = if self.seen {
-            self.all_scalar && scalar
+    fn add(&mut self, ty: Option<&Type>) {
+        let scalar = ty.is_some_and(is_scalar_type);
+        let float = ty.and_then(float_repr_of);
+        if self.seen {
+            self.all_scalar &= scalar;
+            if self.float != float {
+                self.float = None;
+            }
         } else {
-            scalar
-        };
+            self.all_scalar = scalar;
+            self.float = float;
+        }
         self.seen = true;
     }
 
     fn is_scalar(self) -> bool {
         self.seen && self.all_scalar
+    }
+
+    fn float_repr(self) -> Option<MirRepr> {
+        self.float.filter(|_| self.seen)
     }
 }
 
@@ -101,14 +140,17 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn scalar_at(&self, e: &HirExpr) -> bool {
-        self.types.of(e.span).is_some_and(is_scalar_type)
+    fn type_at(&self, e: &HirExpr) -> Option<Type> {
+        self.types.of(e.span).cloned()
     }
 
-    fn note(&mut self, name: &str, scalar: bool) {
+    fn note(&mut self, name: &str, ty: Option<Type>) {
         // The receiver is always a struct handle.
-        let scalar = scalar && name != echo_hir::RECV_PARAM;
-        self.names.entry(name.to_string()).or_default().add(scalar);
+        let ty = ty.filter(|_| name != echo_hir::RECV_PARAM);
+        self.names
+            .entry(name.to_string())
+            .or_default()
+            .add(ty.as_ref());
     }
 
     fn stmts(&mut self, stmts: &[HirStmt]) {
@@ -121,14 +163,14 @@ impl Walk<'_> {
         match s {
             HirStmt::Bind { name, init, .. } => {
                 if let Some(e) = init {
-                    let scalar = self.scalar_at(e);
-                    self.note(name, scalar);
+                    let ty = self.type_at(e);
+                    self.note(name, ty);
                     self.expr(e);
                 }
             }
             HirStmt::Assign { name, value, .. } => {
-                let scalar = self.scalar_at(value);
-                self.note(name, scalar);
+                let ty = self.type_at(value);
+                self.note(name, ty);
                 self.expr(value);
             }
             HirStmt::FieldAssign { base, value, .. } => {
@@ -146,8 +188,8 @@ impl Walk<'_> {
             }
             HirStmt::Return { value, .. } => {
                 if let Some(e) = value {
-                    let scalar = self.scalar_at(e);
-                    self.returns.add(scalar);
+                    let ty = self.type_at(e);
+                    self.returns.add(ty.as_ref());
                     self.expr(e);
                 }
             }
@@ -176,21 +218,21 @@ impl Walk<'_> {
                         // to a fresh variable that a use like `str.from_int(err)`
                         // can pin to Int while the value is a string.
                         HirMatchArm::Ok { name, body } => {
-                            let scalar = match scrut {
+                            let ty = match scrut {
                                 Some(Type::Option(t) | Type::Result { ok: t, .. }) => {
-                                    is_scalar_type(t)
+                                    Some((**t).clone())
                                 }
-                                _ => false,
+                                _ => None,
                             };
-                            self.note(name, scalar);
+                            self.note(name, ty);
                             self.stmts(body);
                         }
                         HirMatchArm::Err { name, body } => {
-                            let scalar = match scrut {
-                                Some(Type::Result { err, .. }) => is_scalar_type(err),
-                                _ => false,
+                            let ty = match scrut {
+                                Some(Type::Result { err, .. }) => Some((**err).clone()),
+                                _ => None,
                             };
-                            self.note(name, scalar);
+                            self.note(name, ty);
                             self.stmts(body);
                         }
                         HirMatchArm::Default { body } | HirMatchArm::Type { body, .. } => {
@@ -210,12 +252,12 @@ impl Walk<'_> {
                     HirLoopKind::Infinite => {}
                     HirLoopKind::While(c) => self.expr(c),
                     HirLoopKind::For { item, iter } => {
-                        let scalar = match self.types.of(iter.span) {
-                            Some(Type::Range) => true,
-                            Some(Type::List(elem)) => is_scalar_type(elem),
-                            _ => false,
+                        let ty = match self.types.of(iter.span) {
+                            Some(Type::Range) => Some(Type::Int),
+                            Some(Type::List(elem)) => Some((**elem).clone()),
+                            _ => None,
                         };
-                        self.note(item, scalar);
+                        self.note(item, ty);
                         self.expr(iter);
                     }
                 }
@@ -247,15 +289,15 @@ impl Walk<'_> {
     /// they always keep ownership ops.
     fn opaque(&mut self, bind: Option<&str>) {
         if let Some(name) = bind {
-            self.note(name, false);
+            self.note(name, None);
         }
     }
 
     fn expr(&mut self, e: &HirExpr) {
         match &e.kind {
             HirExprKind::Name(n) => {
-                let scalar = self.scalar_at(e);
-                self.note(n, scalar);
+                let ty = self.type_at(e);
+                self.note(n, ty);
             }
             HirExprKind::Unary { expr, .. }
             | HirExprKind::WidthCast { expr, .. }
@@ -353,6 +395,19 @@ mod tests {
         assert!(!f.is_scalar("x"), "an unused param has no evidence");
         assert!(f.is_scalar("k"));
         assert!(!f.returns_scalar());
+        assert_eq!(f.float_repr("r"), Some(MirRepr::Float64));
+        assert_eq!(f.float_repr("k"), None);
+        assert_eq!(f.float_repr("x"), None);
+    }
+
+    /// A parameter used with a float is a float, even though its first use is
+    /// `a + b` with both sides unknown.
+    #[test]
+    fn float_params_are_known() {
+        let f = facts("$ mid = (a, b) {\n    ^ (a + b) / 2.0\n}\n");
+        assert_eq!(f.float_repr("a"), Some(MirRepr::Float64));
+        assert_eq!(f.float_repr("b"), Some(MirRepr::Float64));
+        assert!(!f.is_scalar("a"));
     }
 
     #[test]
@@ -386,6 +441,7 @@ mod tests {
         let types = BodyTypes {
             scalar_names: ["i", "n"].map(String::from).into(),
             scalar_return: true,
+            float_names: HashMap::new(),
         };
         let body = vec![
             MirStmt::Set {

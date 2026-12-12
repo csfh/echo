@@ -34,7 +34,7 @@ use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_hir::{
     HirBody, HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirModule, HirStmt, RECV_PARAM,
 };
-use echo_semantics::{ConstValue, ReturnShape, SemanticModel, TypeTable};
+use echo_semantics::{ConstValue, ReturnShape, SemanticModel, Type, TypeTable};
 use echo_std::{is_runtime_module_path, runtime_native_symbol};
 
 /// Stable crate identity for workspace linkage checks.
@@ -872,7 +872,16 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 &mut diagnostics,
             );
             // ADR 0016: scope enter/exit/register/promote (conservative slice 1).
-            let body = inject_lifetime(body, &BodyTypes::of_body(&f.body, &m.types));
+            let facts = BodyTypes::of_body(&f.body, &m.types);
+            // Parameters arrive as boxed `i64` slots: rebind each float
+            // parameter as a native float before the body runs.
+            let body: Vec<MirStmt> = f
+                .params
+                .iter()
+                .filter_map(|p| Some(unbox_rebind(p, facts.float_repr(p)?)))
+                .chain(body)
+                .collect();
+            let body = inject_lifetime(body, &facts);
             // Plain methods: fall-off returns the receiver (locked).
             let fallthrough =
                 if f.receiver_struct.is_some() && matches!(f.return_shape, ReturnShape::Plain) {
@@ -2400,11 +2409,21 @@ fn lower_stmt(
                     cond: Some(lower_expr(c, cx, type_env, diags)?),
                     body,
                 }),
-                HirLoopKind::For { item, iter } => Some(MirStmt::ForIn {
-                    item: item.clone(),
-                    iter: lower_expr(iter, cx, type_env, diags)?,
-                    body,
-                }),
+                HirLoopKind::For { item, iter } => {
+                    let mut body = body;
+                    // List elements are boxed slots: a float item is unboxed
+                    // once per iteration, where it is bound.
+                    if let Some(Type::List(elem)) = types.of(iter.span) {
+                        if let Some(to) = float_repr_of(elem) {
+                            body.insert(0, unbox_rebind(item, to));
+                        }
+                    }
+                    Some(MirStmt::ForIn {
+                        item: item.clone(),
+                        iter: lower_expr(iter, cx, type_env, diags)?,
+                        body,
+                    })
+                }
             }
         }
         HirStmt::Break { .. } => Some(MirStmt::Break),
@@ -2852,6 +2871,68 @@ fn width_to_mir_repr(w: echo_ast::Width) -> MirRepr {
 }
 
 fn lower_expr(
+    e: &HirExpr,
+    cx: &Lower<'_>,
+    type_env: &mut HashMap<String, String>,
+    diags: &mut Diagnostics,
+) -> Option<MirExpr> {
+    let lowered = lower_expr_untyped(e, cx, type_env, diags)?;
+    Some(unbox_typed_float(e, cx.types, lowered))
+}
+
+/// `name = unbox(name)`: rebind a boxed slot as its native float.
+fn unbox_rebind(name: &str, to: MirRepr) -> MirStmt {
+    MirStmt::Set {
+        name: name.to_string(),
+        value: MirExpr::UnboxValue {
+            value: Box::new(MirExpr::Name(name.to_string())),
+            to,
+        },
+        span: None,
+    }
+}
+
+fn float_repr_of(t: &Type) -> Option<MirRepr> {
+    match t {
+        Type::Float => Some(MirRepr::Float64),
+        Type::Float32 => Some(MirRepr::Float32),
+        _ => None,
+    }
+}
+
+/// Loads, index reads and calls hand back the universal `i64` slot, where a
+/// float is a boxed heap handle. When the checker types the expression as a
+/// float, unbox it, so arithmetic sees an `f64` instead of adding the handle
+/// bits (`p.x + p.y` printed a denormal; `c.ratio * 2.0` converted the handle
+/// address with `sitofp`).
+fn unbox_typed_float(e: &HirExpr, types: &TypeTable, lowered: MirExpr) -> MirExpr {
+    let boxed_load = matches!(
+        e.kind,
+        HirExprKind::Field { .. }
+            | HirExprKind::Index { .. }
+            | HirExprKind::Call { .. }
+            | HirExprKind::CallValue { .. }
+            | HirExprKind::MethodCall { .. }
+            | HirExprKind::ModuleCall { .. }
+    );
+    let Some(to) = types.of(e.span).and_then(float_repr_of) else {
+        return lowered;
+    };
+    if !boxed_load {
+        return lowered;
+    }
+    // A width cast from a float field default would `sitofp` the handle.
+    let inner = match lowered {
+        MirExpr::Cast { expr, .. } if matches!(*expr, MirExpr::FieldGet { .. }) => *expr,
+        other => other,
+    };
+    MirExpr::UnboxValue {
+        value: Box::new(inner),
+        to,
+    }
+}
+
+fn lower_expr_untyped(
     e: &HirExpr,
     cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,

@@ -1,0 +1,49 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct point
+    bind_dollar
+      name x
+    bind_dollar
+      name y
+  bind_dollar
+    name p
+    struct_lit point
+      field x
+        number 1.5
+      field y
+        number 2.25
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        binary Add
+          field x
+            name p
+          field y
+            name p
+  struct cfg
+    bind_tilde
+      name ratio
+      number 1.25
+  bind_dollar
+    name c
+    struct_lit cfg
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        binary Mul
+          field ratio
+            name c
+          number 2.0

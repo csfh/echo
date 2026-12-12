@@ -1,0 +1,12 @@
+/ std/io
+/ std/str
+
+$ add = (a, b) {
+    ^ a + b
+}
+io.print(str.from_float(add(1.5, 2.25)))
+
+$ half = (x) {
+    ^ x / 2.0
+}
+io.print(str.from_float(half(3.0)))

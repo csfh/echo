@@ -1,0 +1,12 @@
+/ std/io
+/ std/str
+
+$ xs = [1.25, 2.5]
+io.print(str.from_float(xs[0] + xs[1]))
+~ s = 0.0
+~ i = 0
+* i < 2 {
+    ~ s = s + xs[i]
+    ~ i = i + 1
+}
+io.print(str.from_float(s))

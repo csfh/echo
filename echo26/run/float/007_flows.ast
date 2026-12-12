@@ -1,0 +1,190 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct v2
+    bind_tilde
+      name x
+      number 0.0
+    bind_tilde
+      name y
+      number 0.0
+  struct_ext v2
+    bind_dollar
+      name len2
+      fn
+        return
+          binary Add
+            binary Mul
+              field x
+                receiver
+              field x
+                receiver
+            binary Mul
+              field y
+                receiver
+              field y
+                receiver
+    bind_dollar
+      name scale
+      fn
+        param k
+        assign
+          target_field x
+            receiver
+          binary Mul
+            field x
+              receiver
+            name k
+        assign
+          target_field y
+            receiver
+          binary Mul
+            field y
+              receiver
+            name k
+        return
+          receiver
+  bind_dollar
+    name mid
+    fn
+      param a
+      param b
+      return
+        binary Div
+          group
+            binary Add
+              name a
+              name b
+          number 2.0
+  bind_dollar
+    name make
+    fn
+      param x
+      param y
+      return
+        struct_lit v2
+          field x
+            name x
+          field y
+            name y
+  bind_dollar
+    name p
+    call
+      name make
+      number 3.0
+      number 4.0
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        call
+          field len2
+            name p
+  expr_stmt
+    call
+      field scale
+        name p
+      number 0.5
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        binary Add
+          field x
+            name p
+          field y
+            name p
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        call
+          name mid
+          field x
+            name p
+          field y
+            name p
+  bind_tilde
+    name xs
+    list
+      number 0.5
+  assign
+    target_push
+      name xs
+    field x
+      name p
+  assign
+    target_push
+      name xs
+    call
+      name mid
+      number 1.0
+      number 2.0
+  bind_tilde
+    name total
+    number 0.0
+  loop_for v
+    name xs
+    bind_tilde
+      name total
+      binary Add
+        name total
+        name v
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        name total
+  if
+    binary Gt
+      index
+        name xs
+        number 1
+      index
+        name xs
+        number 0
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+  bind_dollar
+    name ys
+    list
+      struct_lit v2
+        field x
+          number 1.5
+        field y
+          number 0.5
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        binary Sub
+          field x
+            index
+              name ys
+              number 0
+          field y
+            index
+              name ys
+              number 0

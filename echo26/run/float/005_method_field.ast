@@ -1,0 +1,47 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  struct acc
+    bind_tilde
+      name total
+      number 0.0
+  struct_ext acc
+    bind_dollar
+      name add
+      fn
+        param v
+        assign
+          target_field total
+            receiver
+          binary Add
+            field total
+              receiver
+            name v
+        return
+          receiver
+  bind_tilde
+    name a
+    struct_lit acc
+  expr_stmt
+    call
+      field add
+        name a
+      number 1.25
+  expr_stmt
+    call
+      field add
+        name a
+      number 1.25
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        field total
+          name a

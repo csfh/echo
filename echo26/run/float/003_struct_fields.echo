@@ -1,0 +1,16 @@
+/ std/io
+/ std/str
+
+% point {
+    $ x
+    $ y
+}
+
+$ p = point { x: 1.5, y: 2.25 }
+io.print(str.from_float(p.x + p.y))
+
+% cfg {
+    ~ ratio = 1.25
+}
+$ c = cfg {}
+io.print(str.from_float(c.ratio * 2.0))

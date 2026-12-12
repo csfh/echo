@@ -72,6 +72,12 @@ structured MIR
 | `inject_lifetime` | Explicit scope ownership ops before CFG; `ScopePromote` lowers to **graph** promote (ADR 0016) |
 | `analyze_reprs` | Echo native vs boxed form for hyper-optimizable LLVM handoff |
 | `simplify_local` | Cancel redundant box/unbox and trivial copies at representation boundaries |
+
+Floats live in the universal `i64` slot as boxed handles. Lowering reads the
+checker's `TypeTable`: a field read, index read or call the checker types as a
+float is wrapped in `UnboxValue`, and a float parameter or `* v : xs` item over
+`list[float]` is rebound unboxed where it is bound. Arithmetic then sees native
+`f64` operands.
 | `analyze_escapes` | Classify escape with Echo ABI (e.g. non-retaining `runtime.print`); elide `NoEscape` scalar boxes |
 
 ### Scope ownership ops (MIR)
