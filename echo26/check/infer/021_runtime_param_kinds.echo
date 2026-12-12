@@ -1,0 +1,7 @@
+; std wrappers take their kinds from the runtime primitive they call: `str.from_int`
+; formats an int, so a string argument is a type error (it printed an address).
+/ std/io
+/ std/str
+
+io.print(str.from_int(42))
+io.print(str.from_int("oops"))

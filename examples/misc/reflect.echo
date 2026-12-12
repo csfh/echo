@@ -6,4 +6,4 @@
 io.print(reflect.kind_name(42))
 io.print(reflect.kind_name("hi"))
 io.print(reflect.kind_name([1, 2]))
-io.print(str.from_int(reflect.is_int(42)))
+io.print(str.from_debug(reflect.is_int(42)))

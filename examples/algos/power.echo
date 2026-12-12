@@ -51,7 +51,7 @@ $ pow_mod = (base, exp, m) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | pow(2, 10) {
@@ -59,7 +59,7 @@ $ pow_mod = (base, exp, m) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | pow(3, 5) {
@@ -67,7 +67,7 @@ $ pow_mod = (base, exp, m) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | pow_mod(2, 10, 1000) {
@@ -75,7 +75,7 @@ $ pow_mod = (base, exp, m) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | pow_mod(7, 3, 5) {
@@ -83,7 +83,7 @@ $ pow_mod = (base, exp, m) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 

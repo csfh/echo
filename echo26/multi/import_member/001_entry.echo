@@ -1,0 +1,6 @@
+; An imported struct brings its member types: `count` returns an int in box.echo, so
+; adding a float to it is a kind mismatch here.
+/ ./box
+
+$ c = box.make()
+$ x = c.count() + 1.5

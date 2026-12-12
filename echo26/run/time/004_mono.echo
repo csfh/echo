@@ -4,7 +4,7 @@
 / std/time
 
 $ a = time.mono_ms()
-io.print(str.from_int(a >= 0))
+io.print(str.from_debug(a >= 0))
 time.sleep_ms(30)
 $ b = time.mono_ms()
-io.print(str.from_int(b >= a))
+io.print(str.from_debug(b >= a))

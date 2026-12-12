@@ -619,11 +619,23 @@ $ x = add(1.5, 2.5)     ; add's numbers are floats
 $ y = add(1, 2)         ; error: expected `f64`, found `i64`
 ```
 
-**Gap (2026-12-11):** only call sites in the **same file** settle an open
-number kind. An imported function's parameters are `value` to the importer, so
-a float passed to another module's open-number function reaches a body
-compiled for ints. This closes with typed exports (see *Method typing vs
-runtime*).
+Only uses in the **same file** settle an open number kind. A module's export
+types close at the end of its own check (anything still open is an int), and
+an importer sees those closed types. A float passed to another module's int
+function is a type error, not a silent int:
+
+```echo
+; nums.echo
+$ add = (a, b) {
+    ^ a + b            ; no float use here: add is (i64, i64) -> i64
+}
+
+; main.echo
+$ x = nums.add(1.5, 2.25)   ; error: expected `i64`, found `f64`
+```
+
+A `std/test` suite in the file (`test.it(…)`, `test.bench(…)`) is checked
+against the closed types; it does not settle them.
 
 ### Function returns (direction)
 
@@ -656,11 +668,12 @@ $ v = read(a {})
 $ w = read(b {})       ; error: expected `a`, found `b`
 ```
 
-**Gap (2026-12-11):** imported functions export only leaf return kinds, so a
-struct made in another module (`map.new()`, `tcp.listen(…)`) has no checker
-type in the importer. Method dispatch on such values still falls back to the
-name-keyed struct map in `echo_mir` (`struct_type_of_expr`). The fallback goes
-once exports carry full types.
+An imported `%` struct brings its members' types, so `m.put(k, v)` on a `map`
+made by `map.new()` is typed by `std/collections/map.echo`'s own check.
+
+**Gap (2026-12-11):** `echo_mir` still keeps a name-keyed struct map
+(`struct_type_of_expr`) as a fallback for method dispatch. It goes once no
+lowering site needs it.
 
 ### Named-struct return unions (locked)
 
@@ -856,13 +869,12 @@ Runs after name/effect checks (`infer.rs` + `unify.rs`):
 
 - Scalars, lists, index, anon/named structs, fields  
 - Ops (no int/float mix; int `/` truncates)  
-- Calls (`sem-not-callable`, `sem-arity`; imported fns use export param count).
-  Known-arity import **params** are `value` (count only, no param kinds), so
-  mixed call sites stay open. Runtime primitives still have unknown arity.
-  When the defining module has a known **leaf** return kind (`string`, `bool`,
-  `float`, `bytes`, `duration`), the importer uses that kind (`str.from_int` →
-  string). Integers, structs, and result/option wrappers stay open so width
-  tags and handle methods do not freeze. Params stay `value`.
+- Calls (`sem-not-callable`, `sem-arity`). An import has the full type its
+  defining module's check gave it: parameters and result (`str.from_int` is
+  `fn(i64) -> string`). Modules are checked dependencies first. Runtime
+  primitives take their types from `echo_std::runtime_signature`; a `value`
+  parameter takes anything, and a `value` result fits every use without being
+  settled by one (std checks such results against the sentinel `0`).
 - Codes: `sem-type-mismatch`, `sem-not-callable`, `sem-arity`, `sem-no-field`  
 
 ## Open questions

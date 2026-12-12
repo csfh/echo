@@ -5,7 +5,7 @@
 
 | process.run_cwd("pwd", [], "/tmp") {
     $ r {
-        io.print(str.from_int(str.contains(r.stdout, "tmp")))
+        io.print(str.from_debug(str.contains(r.stdout, "tmp")))
     }
     ! e {
         io.print(e)

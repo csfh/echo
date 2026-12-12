@@ -19,7 +19,7 @@ file
           field print
             name io
           call
-            field from_int
+            field from_debug
               name str
             call
               field exists
@@ -30,7 +30,7 @@ file
           field print
             name io
           call
-            field from_int
+            field from_debug
               name str
             call
               field contains

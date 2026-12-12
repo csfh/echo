@@ -862,6 +862,38 @@ mod tests {
         );
     }
 
+    /// Dependencies are checked before importers, so a type flows through a
+    /// chain: `quarter` in `a` is a float function because `c.half` is.
+    /// Checked in discovery order (`a` before `c`), `quarter` took any value
+    /// and `a.quarter(1)` was accepted.
+    #[test]
+    fn export_types_flow_through_an_import_chain() {
+        let mut sources = VirtualSources::new();
+        sources.insert(
+            "/echo/c.echo",
+            "\\ half\n$ half = (x) {\n    ^ x / 2.0\n}\n",
+        );
+        sources.insert(
+            "/echo/a.echo",
+            "/ ./c\n\\ quarter\n$ quarter = (x) {\n    ^ c.half(c.half(x))\n}\n",
+        );
+        let check = |entry: &str| {
+            let mut s = sources.clone();
+            s.insert("/echo/main.echo", entry);
+            let checked =
+                crate::check_entry_virtual(Path::new("/echo/main.echo"), &virtual_search(), &s);
+            checked
+                .diagnostics
+                .items()
+                .iter()
+                .filter_map(|d| d.code.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(check("/ ./a\n$ q = a.quarter(1.0)\n").is_empty());
+        let codes = check("/ ./a\n$ q = a.quarter(1)\n");
+        assert!(codes.iter().any(|c| c == "sem-type-mismatch"), "{codes:?}");
+    }
+
     #[test]
     fn virtual_userland_runtime_import_is_forbidden() {
         let mut sources = VirtualSources::new();

@@ -5,8 +5,8 @@
 
 | process.run_capture("pwd", []) {
     $ r {
-        io.print(str.from_int(r.code == 0))
-        io.print(str.from_int(str.contains(r.stdout, "/")))
+        io.print(str.from_debug(r.code == 0))
+        io.print(str.from_debug(str.contains(r.stdout, "/")))
     }
     ! e {
         io.print(e)

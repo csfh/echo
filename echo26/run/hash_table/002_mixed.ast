@@ -87,7 +87,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field has
@@ -118,7 +118,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field has

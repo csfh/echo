@@ -63,17 +63,182 @@ pub struct RuntimeExport {
     pub native: &'static str,
 }
 
-/// Known return kind label for a runtime export (`string`, `i64`, …).
-/// `None` = unconstrained (same as a fresh checker hole).
+/// Labels a runtime signature may use. `value` means unconstrained: any value,
+/// a list, a record, a resource handle, a sentinel-or-payload return, or unit.
+pub const RUNTIME_KIND_LABELS: &[&str] =
+    &["i64", "f64", "bool", "string", "bytes", "duration", "value"];
+
+/// Semantic signature of a runtime export: (parameter kinds, return kind).
+///
+/// Every ABI slot is an `i64`, so these labels record what the native does with
+/// each argument, not its Rust type. Floats are boxed handles (`f64`), durations
+/// are nanosecond ints (`duration`). A parameter is `string` or `bytes` only when
+/// the native reads exactly that kind; natives that take either (or a locator) are
+/// `value`. Resource handles (files, sockets, stores, processes) are boxed heap
+/// values, so they are `value` too. A return is `value` when it is unit, a list
+/// or record, a handle, or a payload whose failure sentinel `0` std compares
+/// against. Language `bool` is never used: 0/1 natives return `i64` and std
+/// compares them with ints.
 #[must_use]
-pub fn runtime_ret_kind(name: &str) -> Option<&'static str> {
-    match name {
-        "str_from_int" | "str_from_float" | "str_from_bytes" | "str_from_duration"
-        | "str_from_locator" | "str_from_debug" | "str_cat" | "str_trim" | "str_to_lower"
-        | "str_to_upper" | "str_slice" | "str_repeat" => Some("string"),
-        "str_len" | "bytes_len" | "str_get" | "bytes_get" | "locator_class" => Some("i64"),
-        _ => None,
-    }
+pub fn runtime_signature(name: &str) -> Option<(&'static [&'static str], &'static str)> {
+    const V: &str = "value";
+    const I: &str = "i64";
+    const F: &str = "f64";
+    const S: &str = "string";
+    const B: &str = "bytes";
+    const D: &str = "duration";
+    let sig: (&'static [&'static str], &'static str) = match name {
+        // --- io ---
+        "print" | "eprint" => (&[V], V),
+        "stdin_read" => (&[], V),
+        // --- str conversions ---
+        "str_from_int" => (&[I], S),
+        "str_from_float" => (&[F], S),
+        "str_from_bytes" => (&[B], S),
+        "str_from_duration" => (&[D], S),
+        "str_from_locator" => (&[V], S),
+        "str_from_debug" => (&[V], S),
+        // --- lengths / indexing ---
+        "str_len" => (&[V], I),
+        "bytes_len" => (&[B], I),
+        "list_len" => (&[V], I),
+        "list_get" => (&[V, I], V),
+        "bytes_get" => (&[B, I], I),
+        "bytes_from_i64" => (&[I], B),
+        "bytes_slice" => (&[B, I, I], B),
+        "bytes_index_of" => (&[B, B, I], I),
+        "bytes_cat" => (&[B, B], B),
+        "bytes_from_str" => (&[S], B),
+        "str_get" => (&[S, I], I),
+        // --- reflection / hashing ---
+        "reflect_kind" => (&[V], I),
+        "reflect_kind_name" => (&[V], S),
+        "reflect_key_bytes" => (&[V], B),
+        "hash_key" => (&[V, V, V], I),
+        // --- strings ---
+        "str_cat" => (&[V, V], S),
+        "str_slice" => (&[V, I, I], S),
+        "str_contains" | "str_starts_with" | "str_ends_with" => (&[V, V], I),
+        "str_repeat" => (&[S, I], S),
+        "str_to_lower" | "str_to_upper" | "str_trim" => (&[S], S),
+        "str_split" => (&[S, S], V),
+        "str_replace" => (&[S, S, S], S),
+        // --- lists ---
+        "list_reserve" => (&[V, I], V),
+        "list_new_empty_lists" => (&[I], V),
+        // --- float boxing (not callable as `runtime.*` in codegen today) ---
+        "float_from_f64" | "float_to_f64" => (&[V], V),
+        // --- http ---
+        "http_parse_request" => (&[V], V),
+        "http_headers_complete" | "http_request_complete" => (&[V], I),
+        // --- tcp / udp ---
+        "tcp_listen" | "tcp_connect" | "udp_bind" => (&[S], V),
+        "tcp_accept" => (&[V], V),
+        "tcp_read" | "tcp_read_all" => (&[V, I], B),
+        "tcp_write" => (&[V, V], I),
+        "tcp_close" | "udp_close" => (&[V], V),
+        "udp_send_to" => (&[V, V, S], I),
+        "udp_recv_from" => (&[V, I], V),
+        // --- test suite ---
+        "test_register" | "test_bench_register" => (&[S, V], V),
+        "test_fail" => (&[S], V),
+        "test_finish" => (&[], I),
+        // --- time ---
+        "now_ms" | "now_mono_ms" => (&[], I),
+        "sleep_ms" => (&[I], V),
+        "time_format" => (&[I, S], S),
+        "time_parse" => (&[S, S], V),
+        // --- process ---
+        "process_args" => (&[], V),
+        "process_env_has" => (&[S], I),
+        "process_env_get" => (&[S], S),
+        "process_env_set" => (&[S, S], V),
+        "process_env_unset" => (&[S], V),
+        "process_exit" => (&[I], V),
+        "process_run" => (&[S, V], I),
+        "process_run_capture" | "process_spawn_pipes" => (&[S, V], V),
+        "process_run_cwd" => (&[S, V, S], V),
+        "process_pipe_write" => (&[V, V], I),
+        "process_pipe_read" => (&[V, I], V),
+        "process_pipe_close" => (&[V], V),
+        "process_wait" => (&[V], I),
+        // --- fs (paths take string or locator; payloads take string or bytes) ---
+        "fs_exists" | "fs_is_file" | "fs_is_dir" => (&[V], I),
+        "fs_join" => (&[V, V], S),
+        "fs_read" | "fs_read_dir" | "fs_metadata" => (&[V], V),
+        "fs_write" | "fs_copy" | "fs_rename" => (&[V, V], I),
+        "fs_remove" | "fs_create_dir" | "fs_create_dir_all" | "fs_remove_dir" => (&[V], I),
+        "fs_open_read" | "fs_open_write" | "fs_open_append" => (&[V], V),
+        "fs_file_read" => (&[V, I], V),
+        "fs_file_write" => (&[V, V], I),
+        "fs_file_seek" => (&[V, I], I),
+        "fs_file_close" => (&[V], V),
+        "fs_temp_dir" => (&[], S),
+        "fs_create_temp" => (&[S], V),
+        "fs_symlink" => (&[S, S], I),
+        "fs_chmod" => (&[S, I], I),
+        // --- math (floats are boxed handles) ---
+        "math_sqrt" | "math_sin" | "math_cos" | "math_tan" | "math_floor" | "math_ceil"
+        | "math_abs_f" => (&[F], F),
+        "math_pow" => (&[F, F], F),
+        "math_abs_i" => (&[I], I),
+        // --- random ---
+        "random_seed" => (&[I], V),
+        "random_u64" | "crypto_random_u64" => (&[], I),
+        "random_float" => (&[], F),
+        "crypto_random_bytes" => (&[I], V),
+        // --- os ---
+        "os_pid" => (&[], I),
+        "os_cwd" => (&[], V),
+        "os_chdir" => (&[S], I),
+        "os_hostname" | "os_platform" => (&[], S),
+        // --- json / dns ---
+        "json_parse" => (&[S], V),
+        "json_stringify" => (&[V], V),
+        "dns_lookup" => (&[S], V),
+        // --- hashing / crypto / encoding / compression ---
+        "sha256" | "sha512" => (&[V], V),
+        "hmac_sha256" => (&[V, V], V),
+        "aes_gcm_encrypt" | "aes_gcm_decrypt" => (&[V, V, V], V),
+        "hex_encode" | "base64_encode" => (&[V], S),
+        "hex_decode" | "base64_decode" => (&[S], V),
+        "utf8_valid" => (&[V], I),
+        "utf8_decode" => (&[V], V),
+        "gzip_compress" | "gzip_decompress" | "zip_unpack_first" => (&[V], V),
+        "zip_pack" => (&[S, V], V),
+        // --- tls ---
+        "tls_listen" => (&[S], V),
+        "tls_accept" => (&[V, S, S], V),
+        "tls_connect" => (&[S, I, S, S], V),
+        "tls_read" => (&[V, I], V),
+        "tls_read_all" => (&[V, I], B),
+        "tls_write" => (&[V, V], I),
+        "tls_close" | "tls_close_listener" => (&[V], V),
+        // --- parse / url ---
+        "parse_i64" | "parse_f64" | "url_parse" => (&[S], V),
+        // --- paths ---
+        "locator_class" => (&[V], I),
+        "path_clean" => (&[S], S),
+        "path_rel" => (&[S, S], V),
+        // --- unix sockets ---
+        "unix_listen" | "unix_connect" => (&[S], V),
+        "unix_accept" => (&[V], V),
+        "unix_read" => (&[V, I], V),
+        "unix_write" => (&[V, V], I),
+        "unix_close" => (&[V], V),
+        // --- object store ---
+        "store_memory_new" | "store_s3_new" => (&[], V),
+        "store_close" | "store_keys" => (&[V], V),
+        "store_get" | "store_head" => (&[V, V], V),
+        "store_get_if_none_match" | "store_put" | "store_cas_create" => (&[V, V, V], V),
+        "store_get_range" => (&[V, V, I, I], V),
+        "store_cas" => (&[V, V, V, V], V),
+        // --- git ---
+        "git_pack_valid" | "git_pack_count" => (&[V], I),
+        "git_index_pack" | "git_receive_pack_split" | "git_upload_pack_wants" => (&[V], V),
+        _ => return None,
+    };
+    Some(sig)
 }
 
 /// Runtime package exports (extend as the ABI grows).
@@ -860,10 +1025,38 @@ mod tests {
             Some(RT_STR_FROM_LOCATOR)
         );
         assert_eq!(runtime_native_symbol("str_len"), Some(RT_STR_LEN));
-        assert_eq!(runtime_ret_kind("str_from_int"), Some("string"));
-        assert_eq!(runtime_ret_kind("print"), None);
         assert_eq!(runtime_native_symbol("list_len"), Some(RT_LIST_LEN));
         assert_eq!(runtime_native_symbol("nope"), None);
+    }
+
+    #[test]
+    fn every_runtime_export_has_a_signature_in_the_vocabulary() {
+        for export in RUNTIME_EXPORTS {
+            let Some((params, ret)) = runtime_signature(export.name) else {
+                panic!("runtime.{} has no signature", export.name);
+            };
+            for label in params.iter().chain(std::iter::once(&ret)) {
+                assert!(
+                    RUNTIME_KIND_LABELS.contains(label),
+                    "runtime.{}: unknown kind label `{label}`",
+                    export.name
+                );
+            }
+        }
+        assert_eq!(runtime_signature("nope"), None);
+    }
+
+    #[test]
+    fn runtime_signature_spot_checks() {
+        assert_eq!(
+            runtime_signature("str_from_int"),
+            Some((&["i64"][..], "string"))
+        );
+        assert_eq!(runtime_signature("math_sqrt"), Some((&["f64"][..], "f64")));
+        assert_eq!(
+            runtime_signature("str_from_debug").map(|(p, _)| p),
+            Some(&["value"][..])
+        );
     }
 
     #[test]

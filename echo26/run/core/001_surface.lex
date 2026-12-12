@@ -312,12 +312,17 @@ l_paren
 lt
 ident
 gt
+l_paren
+lt
+ident
+gt
 number
 plus
 lt
 ident
 gt
 number
+r_paren
 r_paren
 r_paren
 ident

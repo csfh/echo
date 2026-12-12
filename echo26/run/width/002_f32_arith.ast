@@ -18,9 +18,11 @@ file
       call
         field from_float
           name str
-        binary Add
-          name a
-          name b
+        width_cast f64
+          group
+            binary Add
+              name a
+              name b
   bind_dollar
     name n
     number_f32 -0.5
@@ -31,9 +33,11 @@ file
       call
         field from_float
           name str
-        binary Add
-          name n
-          number_f32 1.5
+        width_cast f64
+          group
+            binary Add
+              name n
+              number_f32 1.5
   bind_dollar
     name c
     number_f64 10.0

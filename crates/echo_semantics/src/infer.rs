@@ -12,7 +12,7 @@ use echo_source::Span;
 use crate::effect::{ReturnShape, effects_in_stmts};
 use crate::types::{Subst, Type, VarId};
 use crate::unify::unify;
-use crate::{BindingKind, ImportedModule};
+use crate::{BindingKind, ExportTypes, ImportedModule, StructMember};
 
 /// Data field vs method slot on a `%` / `@` shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,12 +115,11 @@ impl Env {
         let t = self.apply(t);
         let mut vars = Vec::new();
         collect_vars(&t, &mut vars);
-        let mut copy = Subst::new();
-        for v in vars {
-            let f = self.fresh();
-            copy.insert(v, f);
-        }
-        copy.apply(&t)
+        // One step per variable: an imported type is numbered elsewhere, so
+        // its ids can overlap the fresh ones (`4 -> 3, 3 -> 4`), and chasing
+        // a substitution would merge or loop.
+        let renames: HashMap<VarId, Type> = vars.into_iter().map(|v| (v, self.fresh())).collect();
+        rename_vars(&t, &renames)
     }
 
     fn push(&mut self) {
@@ -158,61 +157,6 @@ impl Env {
     }
 }
 
-/// Applied return kinds of top-level `$ name = ( ) { }` binds.
-///
-/// Walks binds in order so sibling calls see earlier functions (`is_empty` →
-/// `len`). Skips expression statements (`test.it`, …) so suite bodies cannot
-/// monomorphize export returns. Only leaf kinds are exported (see
-/// [`exportable_return_kind`]).
-#[must_use]
-pub fn infer_export_return_types(file: &File, modules: &[ImportedModule]) -> HashMap<String, Type> {
-    let mut env = setup_infer_env(file, modules);
-    let mut out = HashMap::new();
-    for stmt in &file.stmts {
-        let echo_ast::Stmt::Bind(b) = stmt else {
-            continue;
-        };
-        if let Some(echo_ast::Expr::Fn { params, body, .. }) = &b.init {
-            let ft = infer_fn_type(&mut env, params, body, None);
-            let applied = env.apply(&ft);
-            env.bind(&b.name.name, applied.clone());
-            env.funs.insert(b.name.name.clone(), applied.clone());
-            if let Type::Fn { ret, .. } = applied {
-                if let Some(leaf) = exportable_return_kind(*ret) {
-                    out.insert(b.name.name.clone(), leaf);
-                }
-            }
-        } else {
-            infer_stmt(&mut env, stmt);
-        }
-    }
-    out
-}
-
-/// Leaf kind safe to attach as `ModuleExport.return_ty`.
-///
-/// Result/option wrappers are peeled (the export's `return_shape` re-wraps).
-/// Integers and named structs are omitted: width-tagged uses and handle
-/// types must stay open at the importer.
-#[must_use]
-pub fn exportable_return_kind(t: Type) -> Option<Type> {
-    let t = peel_return_shape(t);
-    match t {
-        Type::String | Type::Bool | Type::Float | Type::Float32 | Type::Bytes | Type::Duration => {
-            Some(t)
-        }
-        _ => None,
-    }
-}
-
-fn peel_return_shape(t: Type) -> Type {
-    match t {
-        Type::Result { ok, .. } => peel_return_shape(*ok),
-        Type::Option(inner) => peel_return_shape(*inner),
-        other => other,
-    }
-}
-
 /// Final inferred type of every expression in one file, keyed by span.
 ///
 /// The single source of truth for value types after checking: lowering reads
@@ -232,9 +176,29 @@ impl TypeTable {
 
 /// Infer kinds for `file`: diagnostics plus the final type of every expression.
 #[must_use]
-pub fn infer_file(file: &File, modules: &[ImportedModule]) -> (Diagnostics, TypeTable) {
+pub fn infer_file(
+    file: &File,
+    modules: &[ImportedModule],
+) -> (Diagnostics, TypeTable, ExportTypes) {
     let mut env = setup_infer_env(file, modules);
+    let suites: Vec<&str> = modules
+        .iter()
+        .filter(|m| m.suite)
+        .map(|m| m.name.as_str())
+        .collect();
+    let mut suite_calls = Vec::new();
     for stmt in &file.stmts {
+        if registers_suite(stmt, &suites) {
+            suite_calls.push(stmt);
+        } else {
+            infer_stmt(&mut env, stmt);
+        }
+    }
+    // The file's own uses have settled what they can: close the types it
+    // exports, then check its suites against them.
+    env.default_open();
+    let exports = export_types(&env, file);
+    for stmt in suite_calls {
         infer_stmt(&mut env, stmt);
     }
     env.default_open();
@@ -243,7 +207,54 @@ pub fn infer_file(file: &File, modules: &[ImportedModule]) -> (Diagnostics, Type
         .iter()
         .map(|(span, ty)| (*span, env.subst.apply(ty)))
         .collect();
-    (env.diags, TypeTable { exprs })
+    (env.diags, TypeTable { exprs }, exports)
+}
+
+/// A top-level call into the `std/test` module (`test.it(…)`, `test.bench(…)`).
+fn registers_suite(stmt: &Stmt, suites: &[&str]) -> bool {
+    let Stmt::Expr(Expr::Call { callee, .. }) = stmt else {
+        return false;
+    };
+    let Expr::Field { base, .. } = callee.as_ref() else {
+        return false;
+    };
+    matches!(base.as_ref(), Expr::Name(m) if suites.contains(&m.name.as_str()))
+}
+
+/// Types of the file's top-level binds and struct members, as they stand.
+fn export_types(env: &Env, file: &File) -> ExportTypes {
+    let mut out = ExportTypes::default();
+    for stmt in &file.stmts {
+        match stmt {
+            Stmt::Bind(b) => {
+                if let Some(t) = env.lookup(&b.name.name) {
+                    out.binds.insert(b.name.name.clone(), env.apply(&t));
+                }
+            }
+            Stmt::Struct(st) | Stmt::StructExt(st) => {
+                let name = &st.name.name;
+                let (Some(tys), Some(slots)) = (env.structs.get(name), env.struct_slots.get(name))
+                else {
+                    continue;
+                };
+                let mut members: Vec<StructMember> = slots
+                    .iter()
+                    .filter_map(|(m, slot)| {
+                        Some(StructMember {
+                            name: m.clone(),
+                            ty: env.apply(tys.get(m)?),
+                            method: matches!(slot, FieldSlot::Method),
+                            has_default: matches!(slot, FieldSlot::Data { has_default: true }),
+                        })
+                    })
+                    .collect();
+                members.sort_by(|a, b| a.name.cmp(&b.name));
+                out.structs.insert(name.clone(), members);
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Infer the kind of the last top-level **expression statement** in `file`
@@ -271,19 +282,24 @@ fn setup_infer_env(file: &File, modules: &[ImportedModule]) -> Env {
     for m in modules {
         let mut exports = HashMap::new();
         for e in &m.exports {
+            if e.kind == BindingKind::Struct {
+                import_struct(&mut env, &e.name, &e.members);
+            }
             let ty = match e.kind {
                 BindingKind::Struct => Type::Named(e.name.clone()),
                 BindingKind::Module => Type::Module,
+                // The defining module's own type. Its variables are numbered
+                // there: rename them into this file's numbering.
+                _ if e.ty.is_some() => env.instantiate(e.ty.as_ref().unwrap()),
                 _ => {
                     // Arity or return shape means this export is a function.
                     // Arity alone still builds `fn(value, …)` so a missing shape
                     // cannot monomorphize the name on the first call.
-                    if e.return_shape.is_some() || e.arity.is_some() || e.return_ty.is_some() {
+                    if e.return_shape.is_some() || e.arity.is_some() {
                         shape_to_fn_type(
                             &mut env,
                             e.return_shape.unwrap_or(ReturnShape::Plain),
                             e.arity,
-                            e.return_ty.clone(),
                         )
                     } else {
                         env.fresh()
@@ -304,6 +320,31 @@ fn setup_infer_env(file: &File, modules: &[ImportedModule]) -> Env {
     }
 
     env
+}
+
+/// Members of an imported `%` struct, so `m.put(…)` on an imported `map`
+/// has the method's type. A local `@` extension adds to them later.
+fn import_struct(env: &mut Env, name: &str, members: &[StructMember]) {
+    for m in members {
+        let ty = env.instantiate(&m.ty);
+        env.structs
+            .entry(name.to_string())
+            .or_default()
+            .entry(m.name.clone())
+            .or_insert(ty);
+        let slot = if m.method {
+            FieldSlot::Method
+        } else {
+            FieldSlot::Data {
+                has_default: m.has_default,
+            }
+        };
+        env.struct_slots
+            .entry(name.to_string())
+            .or_default()
+            .entry(m.name.clone())
+            .or_insert(slot);
+    }
 }
 
 fn register_struct(env: &mut Env, s: &StructStmt) {
@@ -369,21 +410,12 @@ fn register_struct(env: &mut Env, s: &StructStmt) {
     env.bind(&s.name.name, Type::Named(sname));
 }
 
-fn shape_to_fn_type(
-    env: &mut Env,
-    shape: ReturnShape,
-    arity: Option<usize>,
-    known_ret: Option<Type>,
-) -> Type {
-    let ret = match (shape, known_ret) {
-        (ReturnShape::Plain, Some(t)) => t,
-        (ReturnShape::Option, Some(t)) => Type::option(t),
-        (ReturnShape::Result, Some(t)) => Type::result(t, env.fresh()),
-        (ReturnShape::ResultOption, Some(t)) => Type::result(Type::option(t), env.fresh()),
-        (ReturnShape::Plain, None) => env.fresh(),
-        (ReturnShape::Option, None) => Type::option(env.fresh()),
-        (ReturnShape::Result, None) => Type::result(env.fresh(), env.fresh()),
-        (ReturnShape::ResultOption, None) => Type::result(Type::option(env.fresh()), env.fresh()),
+fn shape_to_fn_type(env: &mut Env, shape: ReturnShape, arity: Option<usize>) -> Type {
+    let ret = match shape {
+        ReturnShape::Plain => env.fresh(),
+        ReturnShape::Option => Type::option(env.fresh()),
+        ReturnShape::Result => Type::result(env.fresh(), env.fresh()),
+        ReturnShape::ResultOption => Type::result(Type::option(env.fresh()), env.fresh()),
     };
     Type::func_imported(arity, ret)
 }
@@ -772,8 +804,8 @@ fn infer_fn_type(
     }
     // Fall-off only: a plain method with no `^` / `!` returns `.` so
     // `c.inc().n` types (docs/semantics.md). Explicit `^ expr` always wins —
-    // even when the expr is still a free var (imported int returns omit
-    // `return_ty`; pinning those methods to the receiver broke
+    // even when the expr is still a free var (an import with no known type
+    // returns one; pinning those methods to the receiver broke
     // `hash_table.hash_key` → `^ hash.sip(...)`).
     if let (Some(sname), ReturnShape::Plain) = (receiver_struct, shape) {
         if !effects.has_value_return
@@ -1456,6 +1488,33 @@ fn field_type(env: &mut Env, base: &Type, field: &str, span: Span) -> Type {
             );
             Type::Error
         }
+    }
+}
+
+/// `t` with each variable in `to` replaced once (no chasing).
+fn rename_vars(t: &Type, to: &HashMap<VarId, Type>) -> Type {
+    let r = |x: &Type| rename_vars(x, to);
+    match t {
+        Type::Var(v) => to.get(v).cloned().unwrap_or(Type::Var(*v)),
+        Type::List(e) => Type::List(Box::new(r(e))),
+        Type::Task(e) => Type::Task(Box::new(r(e))),
+        Type::Option(e) => Type::Option(Box::new(r(e))),
+        Type::Anon(fields) => Type::Anon(fields.iter().map(|(n, f)| (n.clone(), r(f))).collect()),
+        Type::Fn {
+            params,
+            ret,
+            arity_known,
+        } => Type::Fn {
+            params: params.iter().map(r).collect(),
+            ret: Box::new(r(ret)),
+            arity_known: *arity_known,
+        },
+        Type::Result { ok, err } => Type::Result {
+            ok: Box::new(r(ok)),
+            err: Box::new(r(err)),
+        },
+        Type::Union(xs) => Type::Union(xs.iter().map(r).collect()),
+        other => other.clone(),
     }
 }
 

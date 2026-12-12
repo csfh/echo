@@ -1,0 +1,25 @@
+file
+  import
+    seg std
+    seg test
+  bind_dollar
+    name add
+    fn
+      param a
+      param b
+      return
+        binary Add
+          name a
+          name b
+  expr_stmt
+    call
+      field it
+        name test
+      string_rich
+      fn
+        bind_dollar
+          name n
+          call
+            name add
+            number 1.5
+            number 2.5

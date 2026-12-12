@@ -10,7 +10,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field contains
@@ -22,7 +22,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field contains
@@ -34,7 +34,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field contains
@@ -46,7 +46,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field starts_with
@@ -58,7 +58,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field starts_with
@@ -70,7 +70,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field starts_with
@@ -82,7 +82,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field ends_with
@@ -94,7 +94,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field ends_with

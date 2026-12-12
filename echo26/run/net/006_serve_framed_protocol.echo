@@ -101,7 +101,7 @@ tcp.close(c1)
 $ c2 = connect_retry(addr)
 tcp.write(c2, b"echo\xff\x00\rb\nbye\n")
 $ got = tcp.read_all(c2, 4096)
-io.print(str.from_int(got == b"echo\xff\x00\rb\nbye\n"))
+io.print(str.from_debug(got == b"echo\xff\x00\rb\nbye\n"))
 tcp.close(c2)
 
 ; 3. stop the server

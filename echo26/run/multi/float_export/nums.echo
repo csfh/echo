@@ -1,0 +1,14 @@
+; A module's own uses settle its number kinds: `add` is a float function here.
+$ add = (a, b) {
+    ^ a + b
+}
+
+$ mid = (a, b) {
+    ^ add(a, b) / 2.0
+}
+
+$ half = (x) {
+    ^ x / 2.0
+}
+
+\ add, mid, half

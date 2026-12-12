@@ -10,4 +10,4 @@
 $ u = user { name: "Ada" }
 io.print(u.name)
 io.print(str.from_int(u.visits))
-io.print(str.from_int(u.active))
+io.print(str.from_debug(u.active))

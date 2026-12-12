@@ -23,4 +23,4 @@ io.print(str.from_int(t.len()))
         io.print("miss")
     }
 }
-io.print(str.from_int(t.has(8)))
+io.print(str.from_debug(t.has(8)))

@@ -80,12 +80,12 @@ $ sieve_count = (limit) {
     ^ count_primes(filled, limit)
 }
 
-io.print(str.from_int(is_prime(1)))
-io.print(str.from_int(is_prime(2)))
-io.print(str.from_int(is_prime(17)))
-io.print(str.from_int(is_prime(18)))
-io.print(str.from_int(is_prime(97)))
-io.print(str.from_int(is_prime(100)))
+io.print(str.from_debug(is_prime(1)))
+io.print(str.from_debug(is_prime(2)))
+io.print(str.from_debug(is_prime(17)))
+io.print(str.from_debug(is_prime(18)))
+io.print(str.from_debug(is_prime(97)))
+io.print(str.from_debug(is_prime(100)))
 
 ; flags for 0..31 (length 32)
 ~ flags = [

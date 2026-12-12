@@ -18,7 +18,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         binary GtEq
           name a
@@ -38,7 +38,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         binary GtEq
           name b

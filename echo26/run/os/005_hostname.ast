@@ -13,7 +13,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         binary Gt
           call

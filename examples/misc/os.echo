@@ -3,7 +3,7 @@
 / std/str
 / std/os
 
-io.print(str.from_int(os.pid() > 0))
+io.print(str.from_debug(os.pid() > 0))
 $ p = os.platform()
 ? p == "linux" || p == "macos" || p == "windows" {
     io.print("ok")

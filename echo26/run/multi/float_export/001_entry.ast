@@ -1,0 +1,53 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  import
+    seg .
+    seg nums
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        call
+          field add
+            name nums
+          number 1.5
+          number 2.25
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        call
+          field mid
+            name nums
+          number 1.0
+          number 2.0
+  bind_dollar
+    name h
+    call
+      field half
+        name nums
+      number 5.0
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        binary Add
+          name h
+          call
+            field half
+              name nums
+            number 1.0

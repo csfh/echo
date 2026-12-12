@@ -24,7 +24,7 @@ io.print(str.from_int(t.len()))
         io.print("miss 1")
     }
 }
-io.print(str.from_int(t.has("1")))
+io.print(str.from_debug(t.has("1")))
 | t.get(b'x') {
     $ v {
         io.print(str.from_int(v))
@@ -33,4 +33,4 @@ io.print(str.from_int(t.has("1")))
         io.print("miss x")
     }
 }
-io.print(str.from_int(t.has("x")))
+io.print(str.from_debug(t.has("x")))

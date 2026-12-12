@@ -3,8 +3,8 @@
 / std/str
 / std/encoding/utf8
 
-io.print(str.from_int(utf8.valid(b'hi')))
-io.print(str.from_int(utf8.valid(b"\xff")))
+io.print(str.from_debug(utf8.valid(b'hi')))
+io.print(str.from_debug(utf8.valid(b"\xff")))
 | utf8.decode(b'hi') {
     $ t {
         io.print(t)

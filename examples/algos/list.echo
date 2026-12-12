@@ -114,8 +114,8 @@ io.print(str.from_int(product([1, 2, 3, 4])))
         io.print("empty")
     }
 }
-io.print(str.from_int(contains(xs, 5)))
-io.print(str.from_int(contains(xs, 7)))
+io.print(str.from_debug(contains(xs, 5)))
+io.print(str.from_debug(contains(xs, 7)))
 
 ~ buf = [1, 2, 3, 4, 5]
 $ rev = reverse(buf)

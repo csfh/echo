@@ -3,4 +3,4 @@
 / std/str
 / std/os
 
-io.print(str.from_int(str.len(os.hostname()) > 0))
+io.print(str.from_debug(str.len(os.hostname()) > 0))

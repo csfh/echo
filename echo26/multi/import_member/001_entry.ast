@@ -1,0 +1,16 @@
+file
+  import
+    seg .
+    seg box
+  bind_dollar
+    name c
+    call
+      field make
+        name box
+  bind_dollar
+    name x
+    binary Add
+      call
+        field count
+          name c
+      number 1.5

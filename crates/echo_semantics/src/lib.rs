@@ -16,11 +16,11 @@ pub use const_eval::{
     ConstError, ConstValue, ShapeDefaults, eval_const_expr, eval_const_expr_with_shapes,
 };
 pub use effect::{ReturnShape, effects_in_stmts};
-pub use infer::{
-    TypeTable, exportable_return_kind, infer_export_return_types, infer_last_expr_type,
-};
+pub use infer::{TypeTable, infer_last_expr_type};
 pub use model::{BindFact, BindId, SemanticModel, ValueKind};
 pub use types::Type;
+
+use std::collections::HashMap;
 
 use echo_ast::File;
 use echo_diagnostics::Diagnostics;
@@ -54,9 +54,32 @@ pub struct ModuleExport {
     /// Parameter count when the export is a function value. `None` = unknown
     /// (runtime primitives, or a non-function export).
     pub arity: Option<usize>,
-    /// Concrete return kind from the defining module, when known.
-    /// Import **params** stay `value`; only the result is pinned.
-    pub return_ty: Option<Type>,
+    /// Full type from the defining module's own check (`fn(i64) -> string`),
+    /// closed there: its open number kinds already defaulted. `None` when the
+    /// defining module was not checked first (a reported import cycle).
+    pub ty: Option<Type>,
+    /// Members of a `%` struct export, from the defining module's check.
+    pub members: Vec<StructMember>,
+}
+
+/// One member of an exported `%` struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructMember {
+    pub name: String,
+    pub ty: Type,
+    /// A method (`$ m = () { }`), not a data field.
+    pub method: bool,
+    /// A data field with a default (`~ n = 0`).
+    pub has_default: bool,
+}
+
+/// Types a checked module offers its importers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportTypes {
+    /// Top-level bind → its type.
+    pub binds: HashMap<String, Type>,
+    /// `%` / `@` struct in this file → its members.
+    pub structs: HashMap<String, Vec<StructMember>>,
 }
 
 /// Module brought into scope by `/ path` (last path segment as name).
@@ -65,6 +88,10 @@ pub struct ImportedModule {
     pub name: String,
     pub span: Span,
     pub exports: Vec<ModuleExport>,
+    /// The resolved `std/test` module: top-level calls into it register
+    /// suites, which are checked after the file's export types are fixed
+    /// (a test calling `min(2, 5)` must not decide `min`'s kinds).
+    pub suite: bool,
 }
 
 /// Result of check through parse + local semantics.
@@ -108,12 +135,22 @@ pub fn check_file_with_modules(file: &File, modules: &[ImportedModule]) -> Diagn
 /// Check and keep the inferred types (see [`TypeTable`]).
 #[must_use]
 pub fn check_file_typed(file: &File, modules: &[ImportedModule]) -> (Diagnostics, TypeTable) {
+    let (diagnostics, types, _) = check_file_exports(file, modules);
+    (diagnostics, types)
+}
+
+/// Check, keep the inferred types and the types this file exports.
+#[must_use]
+pub fn check_file_exports(
+    file: &File,
+    modules: &[ImportedModule],
+) -> (Diagnostics, TypeTable, ExportTypes) {
     let mut diagnostics = check::analyze(file, modules);
-    let (inferred, types) = infer::infer_file(file, modules);
+    let (inferred, types, exports) = infer::infer_file(file, modules);
     for d in inferred.into_iter() {
         diagnostics.push(d);
     }
-    (diagnostics, types)
+    (diagnostics, types, exports)
 }
 
 /// Codes from this crate only (`sem-*`), one per line.
@@ -368,13 +405,15 @@ mod tests {
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "io".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "print".into(),
                 kind: BindingKind::Immutable,
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -384,6 +423,99 @@ mod tests {
             2,
             "{codes:?}"
         );
+    }
+
+    fn module(name: &str, suite: bool, exports: Vec<ModuleExport>) -> ImportedModule {
+        ImportedModule {
+            name: name.into(),
+            suite,
+            span: Span::new(
+                echo_source::SourceId::from_u32(0),
+                echo_source::BytePos(0),
+                echo_source::BytePos(1),
+            ),
+            exports,
+        }
+    }
+
+    fn export(name: &str, kind: BindingKind, ty: Option<Type>) -> ModuleExport {
+        ModuleExport {
+            name: name.into(),
+            kind,
+            return_shape: Some(ReturnShape::Plain),
+            arity: None,
+            ty,
+            members: vec![],
+        }
+    }
+
+    fn func(params: Vec<Type>, ret: Type) -> Type {
+        Type::Fn {
+            params,
+            ret: Box::new(ret),
+            arity_known: true,
+        }
+    }
+
+    fn exports_of(src: &str, modules: &[ImportedModule]) -> (Vec<String>, ExportTypes) {
+        let mut map = SourceMap::new();
+        let id = map.add("t.echo", src);
+        let file = parse(map.get(id).unwrap()).file.unwrap();
+        let (d, _, x) = check_file_exports(&file, modules);
+        (d.items().iter().filter_map(|i| i.code.clone()).collect(), x)
+    }
+
+    /// A file's `std/test` suites are checked against its export types; they
+    /// do not decide them. Any other call site in the file does.
+    #[test]
+    fn suites_do_not_settle_export_types() {
+        let src =
+            "$ add = (a, b) {\n  ^ a + b\n}\ntest.it(\"t\", () {\n  $ n = add(1.5, 2.5)\n})\n";
+        let it = |suite| {
+            let t = export("it", BindingKind::Immutable, None);
+            module(
+                "test",
+                suite,
+                vec![ModuleExport {
+                    arity: Some(2),
+                    ..t
+                }],
+            )
+        };
+        let (codes, x) = exports_of(src, &[it(true)]);
+        assert_eq!(x.binds["add"], func(vec![Type::Int, Type::Int], Type::Int));
+        assert!(codes.iter().any(|c| c == "sem-type-mismatch"), "{codes:?}");
+        let (codes, x) = exports_of(src, &[it(false)]);
+        assert_eq!(
+            x.binds["add"],
+            func(vec![Type::Float, Type::Float], Type::Float)
+        );
+        assert!(codes.is_empty(), "{codes:?}");
+    }
+
+    /// An imported struct brings its members' types: a method call on a value
+    /// made in another module is typed by that module's check.
+    #[test]
+    fn imported_struct_members_type_method_calls() {
+        let boxed = ModuleExport {
+            members: vec![StructMember {
+                name: "get".into(),
+                ty: func(vec![], Type::Float),
+                method: true,
+                has_default: false,
+            }],
+            ..export("box", BindingKind::Struct, None)
+        };
+        let make = export(
+            "make",
+            BindingKind::Immutable,
+            Some(func(vec![], Type::Named("box".into()))),
+        );
+        let m = module("m", false, vec![boxed, make]);
+        let (codes, _) = exports_of("$ b = m.make()\n$ x = b.get() + 1.5\n", &[m.clone()]);
+        assert!(codes.is_empty(), "{codes:?}");
+        let (codes, _) = exports_of("$ b = m.make()\n$ y = b.get() + 1\n", &[m]);
+        assert!(codes.iter().any(|c| c == "sem-type-mismatch"), "{codes:?}");
     }
 
     /// Each use of an import gets its own copy of the export's type: a float
@@ -399,13 +531,15 @@ $ i = m.pick(2) + 1
         let file = parse(map.get(id).unwrap()).file.unwrap();
         let modules = [ImportedModule {
             name: "m".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "pick".into(),
                 kind: BindingKind::Immutable,
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let (d, types) = check_file_typed(&file, &modules);
@@ -433,13 +567,15 @@ $ i = m.pick(2) + 1
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "io".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "print".into(),
                 kind: BindingKind::Immutable,
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -464,24 +600,28 @@ $ i = m.pick(2) + 1
         let modules = [
             ImportedModule {
                 name: "io".into(),
+                suite: false,
                 span: Span::new(id, BytePos(0), BytePos(1)),
                 exports: vec![ModuleExport {
                     name: "print".into(),
                     kind: BindingKind::Immutable,
                     return_shape: Some(ReturnShape::Plain),
                     arity: Some(1),
-                    return_ty: None,
+                    ty: None,
+                    members: vec![],
                 }],
             },
             ImportedModule {
                 name: "str".into(),
+                suite: false,
                 span: Span::new(id, BytePos(0), BytePos(1)),
                 exports: vec![ModuleExport {
                     name: "from_int".into(),
                     kind: BindingKind::Immutable,
                     return_shape: Some(ReturnShape::Plain),
                     arity: Some(1),
-                    return_ty: Some(Type::String),
+                    ty: Some(Type::func(vec![Type::Value], Type::String)),
+                    members: vec![],
                 }],
             },
         ];
@@ -528,13 +668,15 @@ eq(a, 1)
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "sip".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "sip".into(),
                 kind: BindingKind::Immutable,
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -549,9 +691,9 @@ eq(a, 1)
 
     #[test]
     fn method_explicit_return_of_imported_int_is_not_receiver() {
-        // Explicit `^ expr` wins (docs/semantics.md). Imported ints omit
-        // `return_ty`, so the expr is still a free var — must not pin the
-        // method to the receiver (`hash_table.hash_key` → `hash.sip`).
+        // Explicit `^ expr` wins (docs/semantics.md). An import with no known
+        // type returns a free var, which must not pin the method to the
+        // receiver (`hash_table.hash_key` → `hash.sip`).
         use echo_source::BytePos;
         let mut map = SourceMap::new();
         let id = map.add(
@@ -574,13 +716,15 @@ $ n = t.bucket()
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "sip".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "sip".into(),
                 kind: BindingKind::Immutable,
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -594,50 +738,6 @@ $ n = t.bucket()
     }
 
     #[test]
-    fn infer_export_return_types_sees_sibling_calls() {
-        let mut map = SourceMap::new();
-        let id = map.add(
-            "t.echo",
-            "$ len = () {\n    ^ 3\n}\n$ is_empty = () {\n    ^ len() == 0\n}\n$ greet = () {\n    ^ \"hi\"\n}\n",
-        );
-        let p = parse(map.get(id).unwrap());
-        let file = p.file.unwrap();
-        let map = infer_export_return_types(&file, &[]);
-        assert!(
-            matches!(map.get("greet"), Some(Type::String)),
-            "greet={:?}",
-            map.get("greet")
-        );
-        assert!(
-            matches!(map.get("is_empty"), Some(Type::Bool)),
-            "sibling len() must yield bool, got {:?}",
-            map.get("is_empty")
-        );
-        assert!(
-            !map.contains_key("len"),
-            "int returns stay unpinned (width-safe): {:?}",
-            map.get("len")
-        );
-    }
-
-    #[test]
-    fn infer_export_ignores_test_it_pinning() {
-        let mut map = SourceMap::new();
-        let id = map.add(
-            "t.echo",
-            "$ id = (x) {\n    ^ x\n}\ntest.it(\"t\", () {\n    $ n = id(1) + 1\n})\n",
-        );
-        let p = parse(map.get(id).unwrap());
-        let file = p.file.unwrap();
-        let map = infer_export_return_types(&file, &[]);
-        assert!(
-            !map.contains_key("id"),
-            "test.it must not pin id to int: {:?}",
-            map.get("id")
-        );
-    }
-
-    #[test]
     fn imported_arity_without_shape_is_still_a_function() {
         use echo_source::BytePos;
         let mut map = SourceMap::new();
@@ -646,13 +746,15 @@ $ n = t.bucket()
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "io".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "print".into(),
                 kind: BindingKind::Immutable,
                 return_shape: None,
                 arity: Some(1),
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -890,6 +992,7 @@ $ n = t.bucket()
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "math".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![],
         }];
@@ -925,13 +1028,15 @@ $ x = f()
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "math".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "add".into(),
                 kind: BindingKind::Immutable,
                 return_shape: None,
                 arity: None,
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -953,13 +1058,15 @@ $ x = f()
         let file = p.file.unwrap();
         let modules = [ImportedModule {
             name: "math".into(),
+            suite: false,
             span: Span::new(id, BytePos(0), BytePos(1)),
             exports: vec![ModuleExport {
                 name: "add".into(),
                 kind: BindingKind::Immutable,
                 return_shape: None,
                 arity: None,
-                return_ty: None,
+                ty: None,
+                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);

@@ -51,7 +51,7 @@ $ fib_fill = (xs, n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | fib(1) {
@@ -59,7 +59,7 @@ $ fib_fill = (xs, n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | fib(10) {
@@ -67,7 +67,7 @@ $ fib_fill = (xs, n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | fib(20) {
@@ -75,7 +75,7 @@ $ fib_fill = (xs, n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 ~ buf = [0, 0, 0, 0, 0, 0, 0, 0]

@@ -40,7 +40,7 @@ $ hanoi_solve = (n, src, dst, aux, move_count) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | hanoi_moves(1) {
@@ -48,7 +48,7 @@ $ hanoi_solve = (n, src, dst, aux, move_count) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | hanoi_moves(3) {
@@ -56,7 +56,7 @@ $ hanoi_solve = (n, src, dst, aux, move_count) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | hanoi_moves(8) {
@@ -64,7 +64,7 @@ $ hanoi_solve = (n, src, dst, aux, move_count) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 $ moves = hanoi_solve(3, 0, 2, 1, 0)

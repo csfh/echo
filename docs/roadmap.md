@@ -425,6 +425,7 @@ current; fill Impl as work lands.
 
 | Date | Outcome |
 |------|---------|
+| 2026-12-11 | Imports carry full types. A module's export types close at the end of its own check; importers cannot settle them. Graph-wide inference (importers settle a library's kinds) was considered and set aside: std's code and signatures would depend on each program. Reversible. |
 | 2026-07-16 | Clean-slate; statement-led keyword-free design |
 | 2026-07-16 | Leaders, bindings, control, match, collections, strings |
 | 2026-07-16 | Structs `%`/`@`, members `$`/`~`/`#`, receiver `.`, free fns |

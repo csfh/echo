@@ -1,0 +1,9 @@
+; Float functions exported from another module get float arguments, not handle bits.
+/ std/io
+/ std/str
+/ ./nums
+
+io.print(str.from_float(nums.add(1.5, 2.25)))
+io.print(str.from_float(nums.mid(1.0, 2.0)))
+$ h = nums.half(5.0)
+io.print(str.from_float(h + nums.half(1.0)))

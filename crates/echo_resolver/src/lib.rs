@@ -30,8 +30,8 @@ use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_fingerprint::{ArtifactPhase, Fingerprint};
 use echo_index::{ExportKind, PathSeg};
 use echo_semantics::{
-    BindingKind, ImportedModule, ModuleExport, ReturnShape, Type, TypeTable, check_file_typed,
-    effects_in_stmts, infer_export_return_types,
+    BindingKind, ExportTypes, ImportedModule, ModuleExport, ReturnShape, StructMember, Type,
+    TypeTable, check_file_exports, effects_in_stmts,
 };
 
 /// Stable crate identity for workspace linkage checks.
@@ -110,7 +110,10 @@ fn run_semantic_checks(
     diagnostics: &mut Diagnostics,
 ) -> HashMap<PathBuf, TypeTable> {
     let mut tables = HashMap::new();
-    for unit in &graph.modules {
+    // Each file's export types, from its own check. Dependencies are checked
+    // first, so an importer sees them.
+    let mut exported: HashMap<PathBuf, ExportTypes> = HashMap::new();
+    for unit in dependency_order(graph) {
         let Some(file) = &unit.parsed.file else {
             continue;
         };
@@ -158,12 +161,24 @@ fn run_semantic_checks(
                         continue;
                     }
                     let return_shape = fn_return_shape(target, &exp.name);
+                    let kind = map_export_kind(kind);
+                    let ty = exported
+                        .get(&target.path)
+                        .and_then(|x| x.binds.get(&exp.name))
+                        .cloned()
+                        .or_else(|| runtime_fn_type(target, &exp.name));
+                    let members = if kind == BindingKind::Struct {
+                        struct_members(graph, &exported, target_root, &exp.name)
+                    } else {
+                        vec![]
+                    };
                     exports.push(ModuleExport {
                         name: exp.name.clone(),
-                        kind: map_export_kind(kind),
+                        kind,
                         return_shape,
                         arity: folder_fn_arity(graph, target_root, &exp.name),
-                        return_ty: folder_fn_return_ty(graph, target_root, &exp.name),
+                        ty,
+                        members,
                     });
                 }
             }
@@ -172,10 +187,12 @@ fn run_semantic_checks(
                 name: mod_name,
                 span: imp.span,
                 exports,
+                suite: target_root.ends_with("std/test.echo"),
             });
         }
 
-        let (checked, types) = check_file_typed(file, &modules);
+        let (checked, types, exports) = check_file_exports(file, &modules);
+        exported.insert(unit.path.clone(), exports);
         for d in checked.into_iter() {
             diagnostics.push(d);
         }
@@ -274,56 +291,81 @@ fn type_from_ret_label(label: &str) -> Option<Type> {
         "bool" => Some(Type::Bool),
         "bytes" => Some(Type::Bytes),
         "f64" => Some(Type::Float),
+        "duration" => Some(Type::Duration),
         _ => None,
     }
 }
 
-fn folder_fn_return_ty(graph: &ResolvedGraph, root: &Path, name: &str) -> Option<Type> {
-    for unit in &graph.modules {
-        if unit.module_root != *root {
-            continue;
-        }
-        if echo_std::is_runtime_module_path(&unit.path) {
-            return echo_std::runtime_ret_kind(name).and_then(type_from_ret_label);
-        }
-        let Some(file) = unit.parsed.file.as_ref() else {
+/// Type of a runtime primitive from `echo_std`'s signature table.
+///
+/// A `value` parameter takes anything. A `value` result is `Unknown`: it fits
+/// every use without being settled by one. std reads such results as records
+/// (`r.ok`) and checks sentinels (`? r == 0`); an open variable there would let
+/// the sentinel check export a list or a handle as an `i64`.
+fn runtime_fn_type(unit: &ModuleUnit, name: &str) -> Option<Type> {
+    if !echo_std::is_runtime_module_path(&unit.path) {
+        return None;
+    }
+    let (params, ret) = echo_std::runtime_signature(name)?;
+    let params = params
+        .iter()
+        .map(|p| type_from_ret_label(p).unwrap_or(Type::Value))
+        .collect();
+    Some(Type::func(
+        params,
+        type_from_ret_label(ret).unwrap_or(Type::Unknown),
+    ))
+}
+
+/// Members of `% name` from every file of the module that defines or extends it.
+fn struct_members(
+    graph: &ResolvedGraph,
+    exported: &HashMap<PathBuf, ExportTypes>,
+    root: &Path,
+    name: &str,
+) -> Vec<StructMember> {
+    let mut out: Vec<StructMember> = Vec::new();
+    for unit in graph.modules.iter().filter(|u| u.module_root == *root) {
+        let Some(members) = exported.get(&unit.path).and_then(|x| x.structs.get(name)) else {
             continue;
         };
-        let mut mods = Vec::new();
-        if unit
-            .import_targets
-            .iter()
-            .any(|(_, p)| echo_std::is_runtime_module_path(p))
-        {
-            mods.push(runtime_as_imported_module());
-        }
-        let map = infer_export_return_types(file, &mods);
-        if let Some(t) = map.get(name) {
-            if let Some(leaf) = echo_semantics::exportable_return_kind(t.clone()) {
-                return Some(leaf);
+        for m in members {
+            if !out.iter().any(|o| o.name == m.name) {
+                out.push(m.clone());
             }
         }
     }
-    None
+    out
 }
 
-fn runtime_as_imported_module() -> ImportedModule {
-    use echo_source::{BytePos, Span};
-    let exports = echo_std::RUNTIME_EXPORTS
-        .iter()
-        .map(|e| ModuleExport {
-            name: e.name.to_string(),
-            kind: BindingKind::Immutable,
-            return_shape: Some(ReturnShape::Plain),
-            arity: None,
-            return_ty: echo_std::runtime_ret_kind(e.name).and_then(type_from_ret_label),
-        })
-        .collect();
-    ImportedModule {
-        name: "runtime".into(),
-        span: Span::new(echo_source::SourceId::from_u32(0), BytePos(0), BytePos(0)),
-        exports,
+/// Files with every file they import before them (post-order over import
+/// edges). Import cycles are reported by the resolver; a back edge is skipped.
+fn dependency_order(graph: &ResolvedGraph) -> Vec<&ModuleUnit> {
+    fn visit<'g>(
+        graph: &'g ResolvedGraph,
+        i: usize,
+        seen: &mut Vec<bool>,
+        out: &mut Vec<&'g ModuleUnit>,
+    ) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        for (_, target_root) in &graph.modules[i].import_targets {
+            for (j, dep) in graph.modules.iter().enumerate() {
+                if dep.module_root == *target_root {
+                    visit(graph, j, seen, out);
+                }
+            }
+        }
+        out.push(&graph.modules[i]);
     }
+    let mut seen = vec![false; graph.modules.len()];
+    let mut out = Vec::with_capacity(graph.modules.len());
+    for i in 0..graph.modules.len() {
+        visit(graph, i, &mut seen, &mut out);
+    }
+    out
 }
 
 /// If `name` is a top-level `$ name = ( ) { }` in the module, compute return shape.

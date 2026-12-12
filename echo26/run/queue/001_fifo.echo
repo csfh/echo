@@ -23,4 +23,4 @@ io.print(str.from_int(q.len()))
         io.print(e)
     }
 }
-io.print(str.from_int(q.is_empty()))
+io.print(str.from_debug(q.is_empty()))

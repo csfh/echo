@@ -50,7 +50,7 @@ $ collatz_seq = (n, buf, cap) {
         io.print(str.from_int(s))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | collatz_steps(6) {
@@ -58,7 +58,7 @@ $ collatz_seq = (n, buf, cap) {
         io.print(str.from_int(s))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | collatz_steps(15) {
@@ -66,7 +66,7 @@ $ collatz_seq = (n, buf, cap) {
         io.print(str.from_int(s))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 ~ buf = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -80,7 +80,7 @@ $ collatz_seq = (n, buf, cap) {
         io.print(str.from_int(len))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 

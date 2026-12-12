@@ -126,7 +126,8 @@ impl Cx {
             kind,
             return_shape,
             arity: _,
-            return_ty: _,
+            ty: _,
+            members: _,
         } in &m.exports
         {
             exports.insert(name.clone(), *kind);

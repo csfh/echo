@@ -1,0 +1,8 @@
+; `math.min` is an int function in std/math: a float argument is a type error, not a
+; comparison of boxed handles.
+/ std/io
+/ std/str
+/ std/math
+
+io.print(str.from_int(math.min(7, 3)))
+$ f = math.min(2.5, 1.25)

@@ -40,7 +40,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         binary Eq
           call
@@ -54,7 +54,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field is_int
@@ -65,7 +65,7 @@ file
       field print
         name io
       call
-        field from_int
+        field from_debug
           name str
         call
           field is_string

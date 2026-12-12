@@ -8,23 +8,6 @@ file
   import
     seg std
     seg math
-  bind_dollar
-    name f
-    call
-      field min
-        name math
-      number 1.5
-      number 1.5
-  expr_stmt
-    call
-      field print
-        name io
-      call
-        field from_float
-          name str
-        binary Add
-          name f
-          number 1.0
   expr_stmt
     call
       field print
@@ -37,3 +20,10 @@ file
             name math
           number 7
           number 3
+  bind_dollar
+    name f
+    call
+      field min
+        name math
+      number 2.5
+      number 1.25
