@@ -500,7 +500,7 @@ decision, recorded on the `\ ` line and in this inventory when durable.
 | `std/collections/map` | **Done** — CRUD + snapshots + factories; mixed keys |
 | `std/collections/set` | **Done** — add/remove/has/len + `values` snapshot + factories; mixed members |
 | Std export discipline | **Locked** — this file § Export discipline; inventory table |
-| Method type after free-fn return (named struct) | **Done** — lit + call-chain + monomorphic `returns_structs` |
+| Method type after free-fn return (named struct) | **Done** — the checker's return type, also across imports |
 | Method type after union return | **Done** — refine via `%` match |
 | Method on raw runtime product/handle | **Out** — wrap in `%` in std instead |
 | Bare userland `print` | **Not** intrinsic (unbound / unknown fn) |

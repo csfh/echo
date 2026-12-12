@@ -432,63 +432,8 @@ struct Lower<'a> {
     const_env: &'a HashMap<String, ConstValue>,
     methods: &'a GraphMethods,
     fields: &'a GraphFields,
-    field_types: &'a GraphFieldTypes,
     /// The checker's final type for every expression, by span.
     types: &'a TypeTable,
-}
-
-/// Does module `dep` belong to the import root `root` (a file, or a folder module)?
-fn module_in_import_root(dep: &ModuleLowerInput, root: &Path) -> bool {
-    dep.path == root || dep.path.parent() == Some(root) || dep.path.starts_with(root)
-}
-
-/// Struct sets returned by the free functions `m` imports, keyed
-/// `"{import_name}.{symbol}"` (the qualified form `module.fn()` lowers to).
-fn imported_free_fn_returns(
-    m: &ModuleLowerInput,
-    all: &[ModuleLowerInput],
-) -> HashMap<String, Vec<String>> {
-    let mut out = HashMap::new();
-    for (import_name, root) in &m.imports {
-        for dep in all.iter().filter(|d| module_in_import_root(d, root)) {
-            for f in &dep.hir.bodies {
-                if f.receiver_struct.is_none()
-                    && !f.returns_structs.is_empty()
-                    && dep.exports.iter().any(|e| e == &f.symbol)
-                {
-                    out.insert(
-                        format!("{import_name}.{}", f.symbol),
-                        f.returns_structs.clone(),
-                    );
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Infer which struct type each function returns across the **whole program**.
-///
-/// Method dispatch needs the receiver's `%` type. HIR lowering infers a function's
-/// returned struct per module, so `^ map.make()` (an imported call) or a function
-/// that returns another module's result stayed untyped, and `f().len()` silently
-/// fell back to a call through a function field. Run this on the module inputs
-/// before [`lower_program`]: every consumer of `HirBody::returns_structs` (method
-/// targets, `__fnret_*` seeding, parameter typing) then sees the refined facts.
-pub fn refine_cross_module_returns(modules: &mut [ModuleLowerInput]) {
-    loop {
-        let imported: Vec<HashMap<String, Vec<String>>> = modules
-            .iter()
-            .map(|m| imported_free_fn_returns(m, modules))
-            .collect();
-        let mut changed = false;
-        for (m, imported) in modules.iter_mut().zip(imported) {
-            changed |= echo_hir::refine_returns_structs(&mut m.hir.bodies, &imported);
-        }
-        if !changed {
-            break;
-        }
-    }
 }
 
 /// Resolve an import target root + export name to the defining `.echo` file path.
@@ -528,10 +473,6 @@ fn resolve_export_file(
 struct MethodTarget {
     module: PathBuf,
     mangled: String,
-    /// Method body only returns the receiver (`.`) — result keeps struct type.
-    returns_receiver: bool,
-    /// Named struct types of valued returns (monomorphic when len == 1).
-    returns_structs: Vec<String>,
 }
 
 /// Graph-wide method table after `%` / `@` merge:
@@ -546,46 +487,19 @@ type GraphMethods = HashMap<String, HashMap<String, MethodTarget>>;
 /// order defaults are evaluated and emitted in; a hash map made it vary per run).
 type GraphFields = HashMap<String, Vec<(String, Option<echo_hir::HirExpr>)>>;
 
-/// `struct` → field → monomorphic named-struct type (from lit inits / defaults).
-type GraphFieldTypes = HashMap<String, HashMap<String, String>>;
-
 fn build_graph_methods(modules: &[ModuleLowerInput]) -> GraphMethods {
     let mut out: GraphMethods = HashMap::new();
-    // Index method return facts by mangled name from HIR bodies.
-    let mut ret_recv: HashMap<(PathBuf, String), bool> = HashMap::new();
-    let mut ret_structs: HashMap<(PathBuf, String), Vec<String>> = HashMap::new();
     for m in modules {
         if is_runtime_module_path(&m.path) {
             continue;
-        }
-        for f in &m.hir.bodies {
-            if f.receiver_struct.is_some() {
-                ret_recv.insert((m.path.clone(), f.symbol.clone()), f.returns_receiver);
-                ret_structs.insert(
-                    (m.path.clone(), f.symbol.clone()),
-                    f.returns_structs.clone(),
-                );
-            }
         }
         for (struct_name, methods) in &m.hir.methods {
             let slot = out.entry(struct_name.clone()).or_default();
             for (method, fname) in methods {
                 // Resolver already errors on duplicate members; first definition wins.
-                slot.entry(method.clone()).or_insert_with(|| {
-                    let returns_receiver = ret_recv
-                        .get(&(m.path.clone(), fname.clone()))
-                        .copied()
-                        .unwrap_or(false);
-                    let returns_structs = ret_structs
-                        .get(&(m.path.clone(), fname.clone()))
-                        .cloned()
-                        .unwrap_or_default();
-                    MethodTarget {
-                        module: m.path.clone(),
-                        mangled: fname.clone(),
-                        returns_receiver,
-                        returns_structs,
-                    }
+                slot.entry(method.clone()).or_insert_with(|| MethodTarget {
+                    module: m.path.clone(),
+                    mangled: fname.clone(),
                 });
             }
         }
@@ -612,165 +526,6 @@ fn build_graph_fields(modules: &[ModuleLowerInput]) -> GraphFields {
     out
 }
 
-/// Infer field struct types from `StructLit` initializers (and field defaults).
-///
-/// Enables `.table.is_empty()` when `map { table: hash_table.make() }` appears
-/// in the graph — field access alone has no default type on `% map { $ table }`.
-fn build_graph_field_types(
-    modules: &[ModuleLowerInput],
-    methods: &GraphMethods,
-    fields: &GraphFields,
-) -> GraphFieldTypes {
-    let mut out: GraphFieldTypes = HashMap::new();
-    let mut base_env: HashMap<String, String> = HashMap::new();
-    for m in modules {
-        if is_runtime_module_path(&m.path) {
-            continue;
-        }
-        for f in &m.hir.bodies {
-            if f.receiver_struct.is_none() && f.returns_structs.len() == 1 {
-                base_env.insert(
-                    format!("__fnret_{}", f.symbol),
-                    f.returns_structs[0].clone(),
-                );
-            }
-        }
-    }
-    fn note(out: &mut GraphFieldTypes, st: &str, field: &str, ty: String) {
-        out.entry(st.to_string())
-            .or_default()
-            .entry(field.to_string())
-            .or_insert(ty);
-    }
-    fn walk_expr(
-        e: &HirExpr,
-        methods: &GraphMethods,
-        fields: &GraphFields,
-        env: &HashMap<String, String>,
-        out: &mut GraphFieldTypes,
-    ) {
-        match &e.kind {
-            HirExprKind::StructLit { name, fields: flit } if !name.is_empty() => {
-                for (fname, val) in flit {
-                    if let Some(ty) = struct_type_of_expr(val, methods, fields, out, env) {
-                        note(out, name, fname, ty);
-                    }
-                    walk_expr(val, methods, fields, env, out);
-                }
-            }
-            HirExprKind::List(xs) => {
-                for x in xs {
-                    walk_expr(x, methods, fields, env, out);
-                }
-            }
-            HirExprKind::Call { args, .. } | HirExprKind::ModuleCall { args, .. } => {
-                for a in args {
-                    walk_expr(a, methods, fields, env, out);
-                }
-            }
-            HirExprKind::MethodCall { receiver, args, .. } => {
-                walk_expr(receiver, methods, fields, env, out);
-                for a in args {
-                    walk_expr(a, methods, fields, env, out);
-                }
-            }
-            HirExprKind::Field { base, .. } | HirExprKind::Unary { expr: base, .. } => {
-                walk_expr(base, methods, fields, env, out);
-            }
-            HirExprKind::Binary { left, right, .. } => {
-                walk_expr(left, methods, fields, env, out);
-                walk_expr(right, methods, fields, env, out);
-            }
-            HirExprKind::Group(inner) => walk_expr(inner, methods, fields, env, out),
-            _ => {}
-        }
-    }
-    fn walk_stmts(
-        stmts: &[HirStmt],
-        methods: &GraphMethods,
-        fields: &GraphFields,
-        env: &HashMap<String, String>,
-        out: &mut GraphFieldTypes,
-    ) {
-        for s in stmts {
-            match s {
-                HirStmt::Bind { init: Some(e), .. }
-                | HirStmt::Assign { value: e, .. }
-                | HirStmt::Expr(e)
-                | HirStmt::Return { value: Some(e), .. }
-                | HirStmt::ErrorReturn { value: e, .. } => {
-                    walk_expr(e, methods, fields, env, out);
-                }
-                HirStmt::If {
-                    arms, else_body, ..
-                } => {
-                    for (_, b) in arms {
-                        walk_stmts(b, methods, fields, env, out);
-                    }
-                    if let Some(b) = else_body {
-                        walk_stmts(b, methods, fields, env, out);
-                    }
-                }
-                HirStmt::Match { arms, .. } => {
-                    for arm in arms {
-                        match arm {
-                            HirMatchArm::Values { body, .. }
-                            | HirMatchArm::Default { body }
-                            | HirMatchArm::Type { body, .. }
-                            | HirMatchArm::Ok { body, .. }
-                            | HirMatchArm::Err { body, .. } => {
-                                walk_stmts(body, methods, fields, env, out);
-                            }
-                        }
-                    }
-                }
-                HirStmt::Loop { body, .. } => walk_stmts(body, methods, fields, env, out),
-                _ => {}
-            }
-        }
-    }
-    // Defaults on field decls (when present).
-    for (st, fmap) in fields {
-        for (fname, def) in fmap {
-            if let Some(d) = def {
-                if let Some(ty) = struct_type_of_expr(d, methods, fields, &out, &base_env) {
-                    note(&mut out, st, fname, ty);
-                }
-            }
-        }
-    }
-    for m in modules {
-        if is_runtime_module_path(&m.path) {
-            continue;
-        }
-        let mut env = base_env.clone();
-        for (import_name, root) in &m.imports {
-            for dep in modules.iter().filter(|d| {
-                &d.path == root
-                    || d.path.parent() == Some(root.as_path())
-                    || d.path.starts_with(root)
-            }) {
-                for f in &dep.hir.bodies {
-                    if f.receiver_struct.is_none()
-                        && f.returns_structs.len() == 1
-                        && dep.exports.iter().any(|e| e == &f.symbol)
-                    {
-                        env.insert(
-                            format!("__fnret_{import_name}.{}", f.symbol),
-                            f.returns_structs[0].clone(),
-                        );
-                    }
-                }
-            }
-        }
-        walk_stmts(&m.hir.entry, methods, fields, &env, &mut out);
-        for f in &m.hir.bodies {
-            walk_stmts(&f.body, methods, fields, &env, &mut out);
-        }
-    }
-    out
-}
-
 /// Lower a whole program (all modules with free functions).
 #[must_use]
 pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> LoweredProgram {
@@ -778,9 +533,6 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
     let mut fn_shapes: HashMap<(PathBuf, String), MirRetShape> = HashMap::new();
     let graph_methods = build_graph_methods(modules);
     let graph_fields = build_graph_fields(modules);
-    let graph_field_types = build_graph_field_types(modules, &graph_methods, &graph_fields);
-    let free_fn_param_structs =
-        collect_free_fn_param_structs(modules, &graph_methods, &graph_fields, &graph_field_types);
 
     for m in modules {
         for f in &m.hir.bodies {
@@ -840,21 +592,6 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
 
         for f in &m.hir.bodies {
             let ret = MirRetShape::from_return_shape(f.return_shape);
-            // Seed only from analysis SemanticModel; flow-sensitive copies
-            // inside lower_* never invent struct names without a StructLit or
-            // a prior analysis-known name.
-            let mut type_env = struct_env_from_semantic(&m.semantic);
-            seed_fn_return_struct_types(&mut type_env, m, modules);
-            if let Some(st) = &f.receiver_struct {
-                type_env.insert(recv_param(), st.clone());
-            } else if let Some(param_tys) = free_fn_param_structs.get(&f.symbol) {
-                // Monomorphic free-fn params from call sites (named-struct only).
-                for (p, ty) in f.params.iter().zip(param_tys.iter()) {
-                    if let Some(st) = ty {
-                        type_env.insert(p.clone(), st.clone());
-                    }
-                }
-            }
             let body = lower_block(
                 &f.body,
                 ret,
@@ -865,10 +602,8 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     const_env: &const_env,
                     methods: &graph_methods,
                     fields: &graph_fields,
-                    field_types: &graph_field_types,
                     types: &m.types,
                 },
-                &mut type_env,
                 &mut diagnostics,
             );
             // ADR 0016: scope enter/exit/register/promote (conservative slice 1).
@@ -913,7 +648,6 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     continue;
                 }
                 let getter = value_getter_name(name);
-                let mut type_env: HashMap<String, String> = HashMap::new();
                 let value = if *leader == echo_ast::BindLeader::Hash {
                     if let Some(v) = const_env.get(name) {
                         const_to_mir(v)
@@ -927,10 +661,8 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                                 const_env: &const_env,
                                 methods: &graph_methods,
                                 fields: &graph_fields,
-                                field_types: &graph_field_types,
                                 types: &m.types,
                             },
-                            &mut type_env,
                             &mut diagnostics,
                         ) {
                             Some(v) => v,
@@ -950,10 +682,8 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                                 const_env: &const_env,
                                 methods: &graph_methods,
                                 fields: &graph_fields,
-                                field_types: &graph_field_types,
                                 types: &m.types,
                             },
-                            &mut type_env,
                             &mut diagnostics,
                         ) {
                             Some(v) => v,
@@ -993,8 +723,6 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 .cloned()
                 .collect();
             if !top.is_empty() {
-                let mut type_env = struct_env_from_semantic(&m.semantic);
-                seed_fn_return_struct_types(&mut type_env, m, modules);
                 let body = lower_block(
                     &top,
                     MirRetShape::Plain,
@@ -1005,10 +733,8 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                         const_env: &const_env,
                         methods: &graph_methods,
                         fields: &graph_fields,
-                        field_types: &graph_field_types,
                         types: &m.types,
                     },
-                    &mut type_env,
                     &mut diagnostics,
                 );
                 if !body.is_empty() {
@@ -1039,10 +765,6 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
         },
         diagnostics,
     }
-}
-
-fn recv_param() -> String {
-    RECV_PARAM.into()
 }
 
 /// structured MIR → CFG → SSA → repr → simplify → escape → simplify → LLVM.
@@ -1127,853 +849,10 @@ fn collect_debug_names(body: &[MirStmt], names: &mut HashSet<String>) {
     }
 }
 
-/// Projection of analysis `value_struct` facts for method/receiver lowering.
-/// MIR must not invent struct names outside flow of StructLit / copy from known names.
-fn struct_env_from_semantic(semantic: &SemanticModel) -> HashMap<String, String> {
-    semantic.value_struct.clone()
-}
-
-/// Free-fn body symbol → per-param monomorphic named-struct type (when unique).
-///
-/// Built from call sites across the graph so `use_box(c)` seeds param `c` as
-/// `% box` for method resolve inside the free-fn body (docs/stdlib.md).
-type FreeFnParamStructs = HashMap<String, Vec<Option<String>>>;
-
-/// Collect monomorphic free-fn param struct types from call sites (fixpoint).
-fn collect_free_fn_param_structs(
-    modules: &[ModuleLowerInput],
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
-) -> FreeFnParamStructs {
-    // Free-fn body symbols and arities (exclude methods).
-    let mut free_arity: HashMap<String, usize> = HashMap::new();
-    // Bind name → free-fn body symbol (same-module `$ f = (params) { }`).
-    let mut bind_to_fn: HashMap<(PathBuf, String), String> = HashMap::new();
-    for m in modules {
-        if is_runtime_module_path(&m.path) {
-            continue;
-        }
-        for f in &m.hir.bodies {
-            if f.receiver_struct.is_none() {
-                free_arity.insert(f.symbol.clone(), f.params.len());
-            }
-        }
-        for stmt in &m.hir.entry {
-            if let HirStmt::Bind {
-                name,
-                init: Some(e),
-                ..
-            } = stmt
-            {
-                if let HirExprKind::FnRef { symbol } = &e.kind {
-                    bind_to_fn.insert((m.path.clone(), name.clone()), symbol.clone());
-                }
-            }
-        }
-    }
-
-    // Candidates: fn_symbol → param_i → set of struct names seen at call sites.
-    let mut candidates: HashMap<String, Vec<HashSet<String>>> = HashMap::new();
-    for (sym, &arity) in &free_arity {
-        candidates.insert(sym.clone(), vec![HashSet::new(); arity]);
-    }
-
-    // Resolve call target symbol to free-fn body id.
-    let resolve_callee =
-        |module_path: &Path, symbol: &str, type_env: &HashMap<String, String>| -> Option<String> {
-            if free_arity.contains_key(symbol) {
-                return Some(symbol.to_string());
-            }
-            if let Some(s) = bind_to_fn.get(&(module_path.to_path_buf(), symbol.to_string())) {
-                return Some(s.clone());
-            }
-            // Local bind typed as holding a function: use bind_to_fn via name only if unique.
-            let _ = type_env;
-            None
-        };
-
-    // Record arg struct types for a free-fn call.
-    let record_call = |candidates: &mut HashMap<String, Vec<HashSet<String>>>,
-                       fn_sym: &str,
-                       args: &[HirExpr],
-                       type_env: &HashMap<String, String>| {
-        let Some(slots) = candidates.get_mut(fn_sym) else {
-            return;
-        };
-        for (i, arg) in args.iter().enumerate() {
-            if i >= slots.len() {
-                break;
-            }
-            if let Some(st) = struct_type_of_expr(arg, methods, fields, field_types, type_env) {
-                slots[i].insert(st);
-            }
-        }
-    };
-
-    // Fixpoint: seed envs from semantic + known monomorphic params; walk all bodies/entry.
-    for _ in 0..8 {
-        let mut monomorphic: FreeFnParamStructs = HashMap::new();
-        for (sym, slots) in &candidates {
-            let mapped: Vec<Option<String>> = slots
-                .iter()
-                .map(|set| {
-                    if set.len() == 1 {
-                        set.iter().next().cloned()
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            monomorphic.insert(sym.clone(), mapped);
-        }
-
-        let before = format!("{candidates:?}");
-
-        for m in modules {
-            if is_runtime_module_path(&m.path) {
-                continue;
-            }
-            // Top-level / entry: semantic env + return seeds + sequential bind flow
-            // so `$ s = lis.accept(); drain(s)` sees `s` as `% conn`.
-            let mut type_env = struct_env_from_semantic(&m.semantic);
-            seed_fn_return_struct_types(&mut type_env, m, modules);
-            seed_local_struct_flow(&m.hir.entry, methods, fields, field_types, &mut type_env);
-            collect_calls_in_stmts(
-                &m.hir.entry,
-                &m.path,
-                &type_env,
-                methods,
-                &resolve_callee,
-                &mut candidates,
-                record_call,
-            );
-
-            // Free-fn and method bodies.
-            for f in &m.hir.bodies {
-                let mut env = struct_env_from_semantic(&m.semantic);
-                seed_fn_return_struct_types(&mut env, m, modules);
-                if let Some(st) = &f.receiver_struct {
-                    env.insert(recv_param(), st.clone());
-                } else if let Some(param_tys) = monomorphic.get(&f.symbol) {
-                    for (p, ty) in f.params.iter().zip(param_tys.iter()) {
-                        if let Some(st) = ty {
-                            env.insert(p.clone(), st.clone());
-                        }
-                    }
-                }
-                // Flow assigns inside the body for nested calls (light pass).
-                seed_local_struct_flow(&f.body, methods, fields, field_types, &mut env);
-                collect_calls_in_stmts(
-                    &f.body,
-                    &m.path,
-                    &env,
-                    methods,
-                    &resolve_callee,
-                    &mut candidates,
-                    record_call,
-                );
-            }
-        }
-
-        let after = format!("{candidates:?}");
-        if before == after {
-            break;
-        }
-    }
-
-    let mut out = FreeFnParamStructs::new();
-    for (sym, slots) in candidates {
-        let mapped: Vec<Option<String>> = slots
-            .iter()
-            .map(|set| {
-                if set.len() == 1 {
-                    set.iter().next().cloned()
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if mapped.iter().any(|t| t.is_some()) {
-            out.insert(sym, mapped);
-        }
-    }
-    out
-}
-
-/// Light bind/assign flow so nested free-fn calls see local struct types.
-fn seed_local_struct_flow(
-    stmts: &[HirStmt],
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
-    type_env: &mut HashMap<String, String>,
-) {
-    for s in stmts {
-        match s {
-            HirStmt::Bind {
-                name,
-                init: Some(e),
-                ..
-            }
-            | HirStmt::Assign { name, value: e, .. } => {
-                propagate_struct_type(name, e, methods, fields, field_types, type_env);
-            }
-            HirStmt::If {
-                arms, else_body, ..
-            } => {
-                for (_, body) in arms {
-                    seed_local_struct_flow(body, methods, fields, field_types, type_env);
-                }
-                if let Some(b) = else_body {
-                    seed_local_struct_flow(b, methods, fields, field_types, type_env);
-                }
-            }
-            HirStmt::Match {
-                scrutinee, arms, ..
-            } => {
-                for arm in arms {
-                    match arm {
-                        HirMatchArm::Type { name, body } => {
-                            // The scrutinee name has type `name` inside this arm only.
-                            let key = match &scrutinee.kind {
-                                HirExprKind::Name(n) => Some(n.clone()),
-                                _ => None,
-                            };
-                            let prev = key
-                                .as_ref()
-                                .map(|n| type_env.insert(n.clone(), name.clone()));
-                            seed_local_struct_flow(body, methods, fields, field_types, type_env);
-                            if let (Some(n), Some(prev)) = (key, prev) {
-                                match prev {
-                                    Some(p) => {
-                                        type_env.insert(n, p);
-                                    }
-                                    None => {
-                                        type_env.remove(&n);
-                                    }
-                                }
-                            }
-                        }
-                        HirMatchArm::Values { body, .. }
-                        | HirMatchArm::Default { body }
-                        | HirMatchArm::Ok { body, .. }
-                        | HirMatchArm::Err { body, .. } => {
-                            seed_local_struct_flow(body, methods, fields, field_types, type_env);
-                        }
-                    }
-                }
-            }
-            HirStmt::Loop { body, .. } => {
-                seed_local_struct_flow(body, methods, fields, field_types, type_env)
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `env` with the scrutinee name typed as the arm's struct, or `None` when the scrutinee is not a
-/// plain name (then the arm refines nothing).
-fn refined_env(
-    env: &HashMap<String, String>,
-    scrutinee: &HirExpr,
-    arm_type: &str,
-) -> Option<HashMap<String, String>> {
-    let HirExprKind::Name(n) = &scrutinee.kind else {
-        return None;
-    };
-    let mut refined = env.clone();
-    refined.insert(n.clone(), arm_type.to_string());
-    Some(refined)
-}
-
-fn collect_calls_in_stmts(
-    stmts: &[HirStmt],
-    module_path: &Path,
-    type_env: &HashMap<String, String>,
-    methods: &GraphMethods,
-    resolve_callee: &dyn Fn(&Path, &str, &HashMap<String, String>) -> Option<String>,
-    candidates: &mut HashMap<String, Vec<HashSet<String>>>,
-    record_call: impl Fn(
-        &mut HashMap<String, Vec<HashSet<String>>>,
-        &str,
-        &[HirExpr],
-        &HashMap<String, String>,
-    ) + Copy,
-) {
-    for s in stmts {
-        match s {
-            HirStmt::Bind { init: Some(e), .. }
-            | HirStmt::Assign { value: e, .. }
-            | HirStmt::Expr(e)
-            | HirStmt::Return { value: Some(e), .. }
-            | HirStmt::ErrorReturn { value: e, .. } => {
-                collect_calls_in_expr(
-                    e,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-            HirStmt::FieldAssign { base, value, .. } => {
-                collect_calls_in_expr(
-                    base,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-                collect_calls_in_expr(
-                    value,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-            HirStmt::IndexAssign {
-                base, index, value, ..
-            } => {
-                collect_calls_in_expr(
-                    base,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-                if let Some(index) = index {
-                    collect_calls_in_expr(
-                        index,
-                        module_path,
-                        type_env,
-                        methods,
-                        resolve_callee,
-                        candidates,
-                        record_call,
-                    );
-                }
-                collect_calls_in_expr(
-                    value,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-            HirStmt::If {
-                arms, else_body, ..
-            } => {
-                for (cond, body) in arms {
-                    collect_calls_in_expr(
-                        cond,
-                        module_path,
-                        type_env,
-                        methods,
-                        resolve_callee,
-                        candidates,
-                        record_call,
-                    );
-                    collect_calls_in_stmts(
-                        body,
-                        module_path,
-                        type_env,
-                        methods,
-                        resolve_callee,
-                        candidates,
-                        record_call,
-                    );
-                }
-                if let Some(b) = else_body {
-                    collect_calls_in_stmts(
-                        b,
-                        module_path,
-                        type_env,
-                        methods,
-                        resolve_callee,
-                        candidates,
-                        record_call,
-                    );
-                }
-            }
-            HirStmt::Match {
-                scrutinee, arms, ..
-            } => {
-                collect_calls_in_expr(
-                    scrutinee,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-                for arm in arms {
-                    match arm {
-                        // Inside `% T { … }` the scrutinee name has type T, so a call from the
-                        // arm passes a T (this is what types a callee's parameter).
-                        HirMatchArm::Type { name, body } => {
-                            let refined = refined_env(type_env, scrutinee, name);
-                            collect_calls_in_stmts(
-                                body,
-                                module_path,
-                                refined.as_ref().unwrap_or(type_env),
-                                methods,
-                                resolve_callee,
-                                candidates,
-                                record_call,
-                            );
-                        }
-                        HirMatchArm::Values { body, .. }
-                        | HirMatchArm::Default { body }
-                        | HirMatchArm::Ok { body, .. }
-                        | HirMatchArm::Err { body, .. } => {
-                            collect_calls_in_stmts(
-                                body,
-                                module_path,
-                                type_env,
-                                methods,
-                                resolve_callee,
-                                candidates,
-                                record_call,
-                            );
-                        }
-                    }
-                }
-            }
-            HirStmt::Loop { kind, body, .. } => {
-                match kind {
-                    HirLoopKind::While(c) => {
-                        collect_calls_in_expr(
-                            c,
-                            module_path,
-                            type_env,
-                            methods,
-                            resolve_callee,
-                            candidates,
-                            record_call,
-                        );
-                    }
-                    HirLoopKind::For { iter, .. } => {
-                        collect_calls_in_expr(
-                            iter,
-                            module_path,
-                            type_env,
-                            methods,
-                            resolve_callee,
-                            candidates,
-                            record_call,
-                        );
-                    }
-                    HirLoopKind::Infinite => {}
-                }
-                collect_calls_in_stmts(
-                    body,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-            HirStmt::TaskSpawnFn {
-                fn_symbol, args, ..
-            } => {
-                if let Some(sym) = resolve_callee(module_path, fn_symbol, type_env) {
-                    record_call(candidates, &sym, args, type_env);
-                }
-                for a in args {
-                    collect_calls_in_expr(
-                        a,
-                        module_path,
-                        type_env,
-                        methods,
-                        resolve_callee,
-                        candidates,
-                        record_call,
-                    );
-                }
-            }
-            HirStmt::TaskJoin {
-                handle: Some(h), ..
-            } => {
-                collect_calls_in_expr(
-                    h,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_calls_in_expr(
-    e: &HirExpr,
-    module_path: &Path,
-    type_env: &HashMap<String, String>,
-    methods: &GraphMethods,
-    resolve_callee: &dyn Fn(&Path, &str, &HashMap<String, String>) -> Option<String>,
-    candidates: &mut HashMap<String, Vec<HashSet<String>>>,
-    record_call: impl Fn(
-        &mut HashMap<String, Vec<HashSet<String>>>,
-        &str,
-        &[HirExpr],
-        &HashMap<String, String>,
-    ) + Copy,
-) {
-    match &e.kind {
-        HirExprKind::Call { symbol, args } => {
-            if let Some(sym) = resolve_callee(module_path, symbol, type_env) {
-                record_call(candidates, &sym, args, type_env);
-            }
-            for a in args {
-                collect_calls_in_expr(
-                    a,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-        }
-        HirExprKind::ModuleCall { name, args, .. } => {
-            // Imported free fn: name is export symbol.
-            if let Some(sym) = resolve_callee(module_path, name, type_env) {
-                record_call(candidates, &sym, args, type_env);
-            } else {
-                // Export name may equal body symbol directly.
-                record_call(candidates, name, args, type_env);
-            }
-            for a in args {
-                collect_calls_in_expr(
-                    a,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-        }
-        HirExprKind::MethodCall { receiver, args, .. } => {
-            collect_calls_in_expr(
-                receiver,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-            for a in args {
-                collect_calls_in_expr(
-                    a,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-        }
-        HirExprKind::CallValue { callee, args } => {
-            collect_calls_in_expr(
-                callee,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-            for a in args {
-                collect_calls_in_expr(
-                    a,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-        }
-        HirExprKind::Binary { left, right, .. }
-        | HirExprKind::Range {
-            start: left,
-            end: right,
-            ..
-        } => {
-            collect_calls_in_expr(
-                left,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-            collect_calls_in_expr(
-                right,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-        }
-        HirExprKind::Unary { expr, .. } | HirExprKind::Group(expr) => {
-            collect_calls_in_expr(
-                expr,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-        }
-        HirExprKind::Field { base, .. } => {
-            collect_calls_in_expr(
-                base,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-        }
-        HirExprKind::Index { base, index } => {
-            collect_calls_in_expr(
-                base,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-            collect_calls_in_expr(
-                index,
-                module_path,
-                type_env,
-                methods,
-                resolve_callee,
-                candidates,
-                record_call,
-            );
-        }
-        HirExprKind::List(items) => {
-            for it in items {
-                collect_calls_in_expr(
-                    it,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-        }
-        HirExprKind::StructLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_calls_in_expr(
-                    v,
-                    module_path,
-                    type_env,
-                    methods,
-                    resolve_callee,
-                    candidates,
-                    record_call,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Resolve the `%` struct type of a HIR expression when known (for method dispatch).
-fn struct_type_of_expr(
-    e: &HirExpr,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
-    type_env: &HashMap<String, String>,
-) -> Option<String> {
-    match &e.kind {
-        HirExprKind::Name(n) => type_env.get(n).cloned(),
-        // Receiver `.` in methods is bound as `__recv` in type_env.
-        HirExprKind::Field { base, field } => {
-            let st = struct_type_of_expr(base, methods, fields, field_types, type_env)?;
-            if let Some(ty) = field_types.get(&st).and_then(|m| m.get(field)) {
-                return Some(ty.clone());
-            }
-            // Field default initializer (when present and monomorphic struct).
-            let def = fields
-                .get(&st)
-                .and_then(|m| m.iter().find(|(n, _)| n == field))
-                .and_then(|(_, d)| d.as_ref());
-            if let Some(d) = def {
-                if let Some(ty) = struct_type_of_expr(d, methods, fields, field_types, type_env) {
-                    return Some(ty);
-                }
-            }
-            None
-        }
-        HirExprKind::MethodCall {
-            receiver, method, ..
-        } => {
-            let st = struct_type_of_expr(receiver, methods, fields, field_types, type_env)?;
-            let target = methods.get(&st).and_then(|m| m.get(method))?;
-            if target.returns_receiver {
-                Some(st)
-            } else if target.returns_structs.len() == 1 {
-                Some(target.returns_structs[0].clone())
-            } else {
-                None
-            }
-        }
-        // Free / nested function call (symbol is linkage or bind name).
-        HirExprKind::Call { symbol, .. } => type_env.get(&format!("__fnret_{symbol}")).cloned(),
-        HirExprKind::ModuleCall { module, name, .. } => type_env
-            .get(&format!("__fnret_{module}.{name}"))
-            .cloned()
-            .or_else(|| type_env.get(&format!("__fnret_{name}")).cloned()),
-        HirExprKind::CallValue { callee, .. } => {
-            // Call through a function value — type usually unknown.
-            let _ = callee;
-            None
-        }
-        HirExprKind::Group(inner) => {
-            struct_type_of_expr(inner, methods, fields, field_types, type_env)
-        }
-        HirExprKind::StructLit { name, .. } if !name.is_empty() => Some(name.clone()),
-        _ => None,
-    }
-}
-
-/// Seed free-function return-struct facts for method typing after calls.
-fn seed_fn_return_struct_types(
-    type_env: &mut HashMap<String, String>,
-    module: &ModuleLowerInput,
-    all: &[ModuleLowerInput],
-) {
-    for f in &module.hir.bodies {
-        // Monomorphic only: multi-type (union) returns refine via `%` match arms.
-        if f.returns_structs.len() == 1 {
-            type_env.insert(
-                format!("__fnret_{}", f.symbol),
-                f.returns_structs[0].clone(),
-            );
-        }
-    }
-    // Local bind names that hold FnRef often match the body symbol for top-level frees.
-    for stmt in &module.hir.entry {
-        if let HirStmt::Bind {
-            name,
-            init: Some(e),
-            ..
-        } = stmt
-        {
-            if let HirExprKind::FnRef { symbol } = &e.kind {
-                if let Some(st) = type_env.get(&format!("__fnret_{symbol}")).cloned() {
-                    type_env.insert(format!("__fnret_{name}"), st);
-                }
-            }
-        }
-    }
-    for (import_name, root) in &module.imports {
-        for dep in all.iter().filter(|m| module_in_import_root(m, root)) {
-            for f in &dep.hir.bodies {
-                if f.returns_structs.len() == 1 {
-                    let st = &f.returns_structs[0];
-                    // Prefer export names: top-level free fns use symbol == bind name.
-                    if dep.exports.iter().any(|e| e == &f.symbol) {
-                        // Qualified only. Bare `__fnret_{symbol}` is reserved for
-                        // *this* module's free fns — importing `hash_table.make`
-                        // must not clobber local `make` → `map` (else
-                        // `make().seed` resolves to `hash_table.seed` and
-                        // result/option matches fail with cg-match).
-                        type_env.insert(format!("__fnret_{import_name}.{}", f.symbol), st.clone());
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// After `Set`/`Assign`, keep method-bearing struct types flowing through locals.
-fn propagate_struct_type(
-    dest: &str,
-    value: &HirExpr,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
-    type_env: &mut HashMap<String, String>,
-) {
-    if let Some(st) = struct_type_of_expr(value, methods, fields, field_types, type_env) {
-        type_env.insert(dest.to_string(), st);
-    }
-    // Homogeneous list of named structs → element type for index / for-in.
-    if let HirExprKind::List(items) = &value.kind {
-        let mut elem: Option<String> = None;
-        for it in items {
-            match struct_type_of_expr(it, methods, fields, field_types, type_env) {
-                Some(st) if elem.as_ref().is_none_or(|e| e == &st) => elem = Some(st),
-                _ => {
-                    elem = None;
-                    break;
-                }
-            }
-        }
-        if let Some(st) = elem {
-            type_env.insert(format!("__elem_{dest}"), st);
-        }
-    }
-    // `xs[i]` → element type of `xs` when known.
-    if let HirExprKind::Index { base, .. } = &value.kind {
-        if let HirExprKind::Name(bn) = &base.kind {
-            if let Some(st) = type_env.get(&format!("__elem_{bn}")).cloned() {
-                type_env.insert(dest.to_string(), st);
-            }
-        }
-    }
-    // Copy list element fact when assigning a list name: `$ ys = xs`.
-    if let HirExprKind::Name(src) = &value.kind {
-        if let Some(st) = type_env.get(&format!("__elem_{src}")).cloned() {
-            type_env.insert(format!("__elem_{dest}"), st);
-        }
-    }
-}
-
 fn lower_block(
     stmts: &[HirStmt],
     fn_ret: MirRetShape,
     cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Vec<MirStmt> {
     #[allow(unused_variables)]
@@ -1984,7 +863,6 @@ fn lower_block(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
     let mut out = Vec::new();
@@ -1996,12 +874,11 @@ fn lower_block(
                     bind.as_deref(),
                     fn_ret,
                     cx,
-                    type_env,
                     diags,
                 ));
             }
             other => {
-                if let Some(m) = lower_stmt(other, fn_ret, cx, type_env, diags) {
+                if let Some(m) = lower_stmt(other, fn_ret, cx, diags) {
                     out.push(m);
                 }
                 // A joined value arrives in the boxed slot: unbox a float.
@@ -2030,7 +907,6 @@ fn desugar_effect_block(
     outer_bind: Option<&str>,
     fn_ret: MirRetShape,
     cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Vec<MirStmt> {
     #[allow(unused_variables)]
@@ -2041,10 +917,9 @@ fn desugar_effect_block(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
-    desugar_effect_tail(body, outer_bind, fn_ret, cx, type_env, diags, 0)
+    desugar_effect_tail(body, outer_bind, fn_ret, cx, diags, 0)
 }
 
 fn desugar_effect_tail(
@@ -2052,7 +927,6 @@ fn desugar_effect_tail(
     outer_bind: Option<&str>,
     fn_ret: MirRetShape,
     cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
     depth: u32,
 ) -> Vec<MirStmt> {
@@ -2064,7 +938,6 @@ fn desugar_effect_tail(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
     if body.is_empty() {
@@ -2081,14 +954,13 @@ fn desugar_effect_tail(
     {
         if let Some(shape) = hir_expr_call_shape(init, module_path, imports, fn_shapes) {
             if matches!(shape, MirRetShape::Result | MirRetShape::Option) {
-                let scrut = lower_expr(init, cx, type_env, diags);
+                let scrut = lower_expr(init, cx, diags);
                 let Some(scrut) = scrut else {
                     return Vec::new();
                 };
                 // Force tagged call if needed — lower_expr may use plain call.
                 // MatchTagged expects i128 scrutinee for result/option.
-                let rest_mir =
-                    desugar_effect_tail(rest, outer_bind, fn_ret, cx, type_env, diags, depth + 1);
+                let rest_mir = desugar_effect_tail(rest, outer_bind, fn_ret, cx, diags, depth + 1);
                 let err_tmp = format!("__eff_err_{depth}");
                 let mut err_body = Vec::new();
                 if let Some(ob) = outer_bind {
@@ -2113,7 +985,7 @@ fn desugar_effect_tail(
 
     // `^ expr` inside effect block = success of block (not outer function return).
     if let HirStmt::Return { value: Some(v), .. } = head {
-        let val = lower_expr(v, cx, type_env, diags);
+        let val = lower_expr(v, cx, diags);
         let Some(val) = val else {
             return Vec::new();
         };
@@ -2136,7 +1008,7 @@ fn desugar_effect_tail(
     }
     if let HirStmt::ErrorReturn { value, .. } = head {
         // explicit `! e` inside effect → treat as short-circuit err
-        let val = lower_expr(value, cx, type_env, diags);
+        let val = lower_expr(value, cx, diags);
         let Some(val) = val else {
             return Vec::new();
         };
@@ -2153,11 +1025,11 @@ fn desugar_effect_tail(
 
     // Ordinary statement, then continue.
     let mut out = Vec::new();
-    if let Some(m) = lower_stmt(head, fn_ret, cx, type_env, diags) {
+    if let Some(m) = lower_stmt(head, fn_ret, cx, diags) {
         out.push(m);
     }
     out.extend(desugar_effect_tail(
-        rest, outer_bind, fn_ret, cx, type_env, diags, depth,
+        rest, outer_bind, fn_ret, cx, diags, depth,
     ));
     out
 }
@@ -2251,7 +1123,6 @@ fn lower_stmt(
     s: &HirStmt,
     fn_ret: MirRetShape,
     cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirStmt> {
     #[allow(unused_variables)]
@@ -2262,7 +1133,6 @@ fn lower_stmt(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
     match s {
@@ -2273,14 +1143,9 @@ fn lower_stmt(
             span,
         } => {
             let value = match init {
-                Some(e) => lower_expr(e, cx, type_env, diags)?,
+                Some(e) => lower_expr(e, cx, diags)?,
                 None => MirExpr::ConstI64(0),
             };
-            // Propagate analysis-known named struct types through locals (handles are by-ref).
-            // Empty name is a structural `{}` product — not a method-bearing type.
-            if let Some(e) = init {
-                propagate_struct_type(name, e, methods, fields, field_types, type_env);
-            }
             Some(MirStmt::Set {
                 name: name.clone(),
                 value,
@@ -2289,8 +1154,7 @@ fn lower_stmt(
         }
         HirStmt::Assign { name, value, span } => {
             let hir_value = value;
-            let value = lower_expr(hir_value, cx, type_env, diags)?;
-            propagate_struct_type(name, hir_value, methods, fields, field_types, type_env);
+            let value = lower_expr(hir_value, cx, diags)?;
             Some(MirStmt::Set {
                 name: name.clone(),
                 value,
@@ -2300,19 +1164,19 @@ fn lower_stmt(
         HirStmt::FieldAssign {
             base, field, value, ..
         } => Some(MirStmt::FieldSet {
-            base: lower_expr(base, cx, type_env, diags)?,
+            base: lower_expr(base, cx, diags)?,
             field: field.clone(),
-            value: lower_expr(value, cx, type_env, diags)?,
+            value: lower_expr(value, cx, diags)?,
         }),
         HirStmt::IndexAssign {
             base, index, value, ..
         } => {
-            let base = lower_expr(base, cx, type_env, diags)?;
-            let value = lower_expr(value, cx, type_env, diags)?;
+            let base = lower_expr(base, cx, diags)?;
+            let value = lower_expr(value, cx, diags)?;
             if let Some(index) = index {
                 Some(MirStmt::IndexSet {
                     base,
-                    index: lower_expr(index, cx, type_env, diags)?,
+                    index: lower_expr(index, cx, diags)?,
                     value,
                 })
             } else {
@@ -2321,20 +1185,18 @@ fn lower_stmt(
         }
         HirStmt::Return { value: v, span } => match (fn_ret, v) {
             (MirRetShape::Option, None) => Some(MirStmt::ReturnNone),
-            (MirRetShape::Result | MirRetShape::Option, Some(e)) => Some(MirStmt::ReturnOk(
-                lower_expr(e, cx, type_env, diags)?,
-                Some(*span),
-            )),
-            (MirRetShape::Plain, Some(e)) => Some(MirStmt::ReturnOk(
-                lower_expr(e, cx, type_env, diags)?,
-                Some(*span),
-            )),
+            (MirRetShape::Result | MirRetShape::Option, Some(e)) => {
+                Some(MirStmt::ReturnOk(lower_expr(e, cx, diags)?, Some(*span)))
+            }
+            (MirRetShape::Plain, Some(e)) => {
+                Some(MirStmt::ReturnOk(lower_expr(e, cx, diags)?, Some(*span)))
+            }
             (MirRetShape::Plain, None) | (MirRetShape::Result, None) => {
                 Some(MirStmt::ReturnOk(MirExpr::ConstI64(0), Some(*span)))
             }
         },
         HirStmt::ErrorReturn { value: e, .. } => {
-            Some(MirStmt::ReturnErr(lower_expr(e, cx, type_env, diags)?))
+            Some(MirStmt::ReturnErr(lower_expr(e, cx, diags)?))
         }
         HirStmt::If {
             arms, else_body, ..
@@ -2342,13 +1204,13 @@ fn lower_stmt(
             let mut mir_arms = Vec::new();
             for (c, body) in arms {
                 mir_arms.push((
-                    lower_expr(c, cx, type_env, diags)?,
-                    lower_block(body, fn_ret, cx, type_env, diags),
+                    lower_expr(c, cx, diags)?,
+                    lower_block(body, fn_ret, cx, diags),
                 ));
             }
             let else_body = else_body
                 .as_ref()
-                .map(|b| lower_block(b, fn_ret, cx, type_env, diags));
+                .map(|b| lower_block(b, fn_ret, cx, diags));
             Some(MirStmt::If {
                 arms: mir_arms,
                 else_body,
@@ -2356,36 +1218,13 @@ fn lower_stmt(
         }
         HirStmt::Match {
             scrutinee, arms, ..
-        } => lower_match(scrutinee, arms, fn_ret, cx, type_env, diags),
+        } => lower_match(scrutinee, arms, fn_ret, cx, diags),
         HirStmt::Loop { kind, body, .. } => {
-            // For-in: bind item to list element struct type when known.
-            if let HirLoopKind::For { item, iter } = kind {
-                if let HirExprKind::Name(bn) = &iter.kind {
-                    if let Some(st) = type_env.get(&format!("__elem_{bn}")).cloned() {
-                        type_env.insert(item.clone(), st);
-                    }
-                } else if let HirExprKind::List(items) = &iter.kind {
-                    // inline list: same as propagate
-                    let mut elem: Option<String> = None;
-                    for it in items {
-                        match struct_type_of_expr(it, methods, fields, field_types, type_env) {
-                            Some(st) if elem.as_ref().is_none_or(|e| e == &st) => elem = Some(st),
-                            _ => {
-                                elem = None;
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(st) = elem {
-                        type_env.insert(item.clone(), st);
-                    }
-                }
-            }
-            let body = lower_block(body, fn_ret, cx, type_env, diags);
+            let body = lower_block(body, fn_ret, cx, diags);
             match kind {
                 HirLoopKind::Infinite => Some(MirStmt::Loop { cond: None, body }),
                 HirLoopKind::While(c) => Some(MirStmt::Loop {
-                    cond: Some(lower_expr(c, cx, type_env, diags)?),
+                    cond: Some(lower_expr(c, cx, diags)?),
                     body,
                 }),
                 HirLoopKind::For { item, iter } => {
@@ -2399,7 +1238,7 @@ fn lower_stmt(
                     }
                     Some(MirStmt::ForIn {
                         item: item.clone(),
-                        iter: lower_expr(iter, cx, type_env, diags)?,
+                        iter: lower_expr(iter, cx, diags)?,
                         body,
                     })
                 }
@@ -2422,7 +1261,7 @@ fn lower_stmt(
         } => {
             let mir_args: Vec<MirExpr> = args
                 .iter()
-                .filter_map(|a| lower_expr(a, cx, type_env, diags))
+                .filter_map(|a| lower_expr(a, cx, diags))
                 .collect();
             if mir_args.len() != args.len() {
                 return None;
@@ -2458,12 +1297,10 @@ fn lower_stmt(
         } => Some(MirStmt::TaskJoin {
             module_path: module_path.to_path_buf(),
             body_symbol: body_symbol.clone(),
-            handle: handle
-                .as_ref()
-                .and_then(|h| lower_expr(h, cx, type_env, diags)),
+            handle: handle.as_ref().and_then(|h| lower_expr(h, cx, diags)),
             bind: bind.clone(),
         }),
-        HirStmt::Expr(e) => Some(MirStmt::Eval(lower_expr(e, cx, type_env, diags)?)),
+        HirStmt::Expr(e) => Some(MirStmt::Eval(lower_expr(e, cx, diags)?)),
         HirStmt::EffectBlock { .. } => {
             // Expanded in `lower_block` via `desugar_effect_block`.
             None
@@ -2487,7 +1324,6 @@ fn lower_match(
     arms: &[HirMatchArm],
     fn_ret: MirRetShape,
     cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirStmt> {
     #[allow(unused_variables)]
@@ -2498,7 +1334,6 @@ fn lower_match(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
     let has_values = arms.iter().any(|a| matches!(a, HirMatchArm::Values { .. }));
@@ -2525,7 +1360,7 @@ fn lower_match(
                 .iter()
                 .any(|a| matches!(a, HirMatchArm::Default { .. })))
     {
-        return lower_value_match(scrutinee, arms, fn_ret, cx, type_env, diags);
+        return lower_value_match(scrutinee, arms, fn_ret, cx, diags);
     }
 
     let mut ok_name = None;
@@ -2534,20 +1369,12 @@ fn lower_match(
     let mut err_body = Vec::new();
     let mut has_tagged = false;
 
-    // Ok-arm payload keeps the scrutinee's monomorphic struct type when known
-    // (e.g. `make().seed(…)` → map, so `m.put` resolves as a method).
-    let ok_payload_struct = struct_type_of_expr(scrutinee, methods, fields, field_types, type_env);
-
     for arm in arms {
         match arm {
             HirMatchArm::Ok { name, body } => {
                 has_tagged = true;
                 ok_name = Some(name.clone());
-                if let Some(st) = &ok_payload_struct {
-                    type_env.insert(name.clone(), st.clone());
-                }
-                ok_body = lower_block(body, fn_ret, cx, type_env, diags);
-                type_env.remove(name);
+                ok_body = lower_block(body, fn_ret, cx, diags);
                 let ok_ty = match cx.types.of(scrutinee.span) {
                     Some(Type::Option(t) | Type::Result { ok: t, .. }) => Some(&**t),
                     _ => None,
@@ -2559,7 +1386,7 @@ fn lower_match(
             HirMatchArm::Err { name, body } => {
                 has_tagged = true;
                 err_name = Some(name.clone());
-                err_body = lower_block(body, fn_ret, cx, type_env, diags);
+                err_body = lower_block(body, fn_ret, cx, diags);
                 if let Some(Type::Result { err, .. }) = cx.types.of(scrutinee.span) {
                     if let Some(to) = float_repr_of(err) {
                         err_body.insert(0, unbox_rebind(name, to));
@@ -2569,7 +1396,7 @@ fn lower_match(
             HirMatchArm::Default { body } => {
                 has_tagged = true;
                 err_name = None;
-                err_body = lower_block(body, fn_ret, cx, type_env, diags);
+                err_body = lower_block(body, fn_ret, cx, diags);
             }
             HirMatchArm::Values { .. } | HirMatchArm::Type { .. } => {
                 unreachable!("handled above")
@@ -2586,7 +1413,7 @@ fn lower_match(
     }
 
     Some(MirStmt::MatchTagged {
-        scrutinee: lower_expr(scrutinee, cx, type_env, diags)?,
+        scrutinee: lower_expr(scrutinee, cx, diags)?,
         ok_name,
         ok_body,
         err_name,
@@ -2600,7 +1427,6 @@ fn lower_value_match(
     arms: &[HirMatchArm],
     fn_ret: MirRetShape,
     cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirStmt> {
     #[allow(unused_variables)]
@@ -2611,10 +1437,9 @@ fn lower_value_match(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
-    let scrut = lower_expr(scrutinee, cx, type_env, diags)?;
+    let scrut = lower_expr(scrutinee, cx, diags)?;
     let mut if_arms: Vec<(MirExpr, Vec<MirStmt>)> = Vec::new();
     let mut else_body: Option<Vec<MirStmt>> = None;
 
@@ -2632,8 +1457,8 @@ fn lower_value_match(
                 for pat in pats {
                     // Syntactic `lo..hi` in an arm: membership (inclusive).
                     if let HirExprKind::Range { start, end } = &pat.kind {
-                        let lo = lower_expr(start, cx, type_env, diags)?;
-                        let hi = lower_expr(end, cx, type_env, diags)?;
+                        let lo = lower_expr(start, cx, diags)?;
+                        let hi = lower_expr(end, cx, diags)?;
                         let ge = MirExpr::Binary {
                             op: BinaryOp::GtEq,
                             left: Box::new(scrut.clone()),
@@ -2651,7 +1476,7 @@ fn lower_value_match(
                         });
                         continue;
                     }
-                    let pat_e = lower_expr(pat, cx, type_env, diags)?;
+                    let pat_e = lower_expr(pat, cx, diags)?;
                     eqs.push(MirExpr::Binary {
                         op: BinaryOp::Eq,
                         left: Box::new(scrut.clone()),
@@ -2666,7 +1491,7 @@ fn lower_value_match(
                         right: Box::new(eq),
                     };
                 }
-                let body = lower_block(body, fn_ret, cx, type_env, diags);
+                let body = lower_block(body, fn_ret, cx, diags);
                 if_arms.push((cond, body));
             }
             HirMatchArm::Type { name, body } => {
@@ -2674,30 +1499,11 @@ fn lower_value_match(
                     value: Box::new(scrut.clone()),
                     type_name: name.clone(),
                 };
-                // Refine scrutinee name to this type for field/method flow in the arm.
-                let refine = match &scrutinee.kind {
-                    HirExprKind::Name(n) => Some(n.clone()),
-                    _ => None,
-                };
-                let saved = refine.as_ref().and_then(|n| {
-                    let prev = type_env.insert(n.clone(), name.clone());
-                    Some((n.clone(), prev))
-                });
-                let body = lower_block(body, fn_ret, cx, type_env, diags);
-                if let Some((n, prev)) = saved {
-                    match prev {
-                        Some(p) => {
-                            type_env.insert(n, p);
-                        }
-                        None => {
-                            type_env.remove(&n);
-                        }
-                    }
-                }
+                let body = lower_block(body, fn_ret, cx, diags);
                 if_arms.push((cond, body));
             }
             HirMatchArm::Default { body } => {
-                else_body = Some(lower_block(body, fn_ret, cx, type_env, diags));
+                else_body = Some(lower_block(body, fn_ret, cx, diags));
             }
             HirMatchArm::Ok { .. } | HirMatchArm::Err { .. } => {
                 diags.push(
@@ -2861,13 +1667,8 @@ fn width_to_mir_repr(w: echo_ast::Width) -> MirRepr {
     }
 }
 
-fn lower_expr(
-    e: &HirExpr,
-    cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
-    diags: &mut Diagnostics,
-) -> Option<MirExpr> {
-    let lowered = lower_expr_untyped(e, cx, type_env, diags)?;
+fn lower_expr(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> Option<MirExpr> {
+    let lowered = lower_expr_untyped(e, cx, diags)?;
     Some(unbox_typed_float(e, cx.types, lowered))
 }
 
@@ -2923,12 +1724,7 @@ fn unbox_typed_float(e: &HirExpr, types: &TypeTable, lowered: MirExpr) -> MirExp
     }
 }
 
-fn lower_expr_untyped(
-    e: &HirExpr,
-    cx: &Lower<'_>,
-    type_env: &mut HashMap<String, String>,
-    diags: &mut Diagnostics,
-) -> Option<MirExpr> {
+fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> Option<MirExpr> {
     #[allow(unused_variables)]
     let Lower {
         module_path,
@@ -2937,7 +1733,6 @@ fn lower_expr_untyped(
         const_env,
         methods,
         fields,
-        field_types,
         types,
     } = *cx;
     match &e.kind {
@@ -2949,7 +1744,7 @@ fn lower_expr_untyped(
         }
         HirExprKind::Int { value, width } => lower_int_const(*value, *width, e.span, diags),
         HirExprKind::WidthCast { width, expr } => {
-            let inner = lower_expr(expr, cx, type_env, diags)?;
+            let inner = lower_expr(expr, cx, diags)?;
             Some(MirExpr::Cast {
                 to: *width,
                 expr: Box::new(inner),
@@ -3003,12 +1798,12 @@ fn lower_expr_untyped(
         },
         HirExprKind::Unary { op, expr } => Some(MirExpr::Unary {
             op: *op,
-            expr: Box::new(lower_expr(expr, cx, type_env, diags)?),
+            expr: Box::new(lower_expr(expr, cx, diags)?),
         }),
         HirExprKind::Binary { op, left, right } => Some(MirExpr::Binary {
             op: *op,
-            left: Box::new(lower_expr(left, cx, type_env, diags)?),
-            right: Box::new(lower_expr(right, cx, type_env, diags)?),
+            left: Box::new(lower_expr(left, cx, diags)?),
+            right: Box::new(lower_expr(right, cx, diags)?),
         }),
         HirExprKind::Call { symbol, args } => {
             let ret = fn_shapes
@@ -3017,7 +1812,7 @@ fn lower_expr_untyped(
                 .unwrap_or(MirRetShape::Plain);
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(arg, cx, type_env, diags)?);
+                a.push(lower_expr(arg, cx, diags)?);
             }
             Some(MirExpr::Call {
                 target: CallTarget::Function {
@@ -3029,10 +1824,10 @@ fn lower_expr_untyped(
             })
         }
         HirExprKind::CallValue { callee, args } => {
-            let c = lower_expr(callee, cx, type_env, diags)?;
+            let c = lower_expr(callee, cx, diags)?;
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(arg, cx, type_env, diags)?);
+                a.push(lower_expr(arg, cx, diags)?);
             }
             // First-class values use plain i64 ABI for this slice.
             Some(MirExpr::Call {
@@ -3048,8 +1843,8 @@ fn lower_expr_untyped(
             symbol: symbol.clone(),
         }),
         HirExprKind::Range { start, end } => Some(MirExpr::Range {
-            start: Box::new(lower_expr(start, cx, type_env, diags)?),
-            end: Box::new(lower_expr(end, cx, type_env, diags)?),
+            start: Box::new(lower_expr(start, cx, diags)?),
+            end: Box::new(lower_expr(end, cx, diags)?),
         }),
         HirExprKind::ModuleCall { module, name, args } => {
             let Some(target_path) = imports.get(module) else {
@@ -3064,7 +1859,7 @@ fn lower_expr_untyped(
             };
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(arg, cx, type_env, diags)?);
+                a.push(lower_expr(arg, cx, diags)?);
             }
             if is_runtime_module_path(target_path) {
                 if runtime_native_symbol(name).is_none() {
@@ -3118,10 +1913,10 @@ fn lower_expr_untyped(
                     .get(&(target.module.clone(), target.mangled.clone()))
                     .copied()
                     .unwrap_or(MirRetShape::Plain);
-                let recv_v = lower_expr(receiver, cx, type_env, diags)?;
+                let recv_v = lower_expr(receiver, cx, diags)?;
                 let mut a = vec![recv_v];
                 for arg in args {
-                    a.push(lower_expr(arg, cx, type_env, diags)?);
+                    a.push(lower_expr(arg, cx, diags)?);
                 }
                 return Some(MirExpr::Call {
                     target: CallTarget::Function {
@@ -3153,14 +1948,14 @@ fn lower_expr_untyped(
                 }
             }
             // Field function value: `b.f(args)` → call through `b.f`.
-            let base = lower_expr(receiver, cx, type_env, diags)?;
+            let base = lower_expr(receiver, cx, diags)?;
             let callee = MirExpr::FieldGet {
                 base: Box::new(base),
                 field: method.clone(),
             };
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(arg, cx, type_env, diags)?);
+                a.push(lower_expr(arg, cx, diags)?);
             }
             Some(MirExpr::Call {
                 target: CallTarget::Indirect {
@@ -3212,7 +2007,7 @@ fn lower_expr_untyped(
         }
         HirExprKind::Field { base, field } => {
             let get = MirExpr::FieldGet {
-                base: Box::new(lower_expr(base, cx, type_env, diags)?),
+                base: Box::new(lower_expr(base, cx, diags)?),
                 field: field.clone(),
             };
             // A load enters the field's checked width (`~ v = <ui64> 0` is a
@@ -3234,7 +2029,7 @@ fn lower_expr_untyped(
             let mut provided = std::collections::HashSet::new();
             for (k, v) in lit_fields {
                 provided.insert(k.clone());
-                out.push((k.clone(), lower_expr(v, cx, type_env, diags)?));
+                out.push((k.clone(), lower_expr(v, cx, diags)?));
             }
             if !name.is_empty() {
                 if let Some(shape) = fields.get(name) {
@@ -3245,7 +2040,7 @@ fn lower_expr_untyped(
                         let Some(def) = default else {
                             continue;
                         };
-                        out.push((fname.clone(), lower_expr(def, cx, type_env, diags)?));
+                        out.push((fname.clone(), lower_expr(def, cx, diags)?));
                     }
                 }
             }
@@ -3254,17 +2049,17 @@ fn lower_expr_untyped(
                 fields: out,
             })
         }
-        HirExprKind::Group(inner) => lower_expr(inner, cx, type_env, diags),
+        HirExprKind::Group(inner) => lower_expr(inner, cx, diags),
         HirExprKind::List(items) => {
             let mut elems = Vec::new();
             for it in items {
-                elems.push(lower_expr(it, cx, type_env, diags)?);
+                elems.push(lower_expr(it, cx, diags)?);
             }
             Some(MirExpr::ListLit(elems))
         }
         HirExprKind::Index { base, index } => Some(MirExpr::Index {
-            base: Box::new(lower_expr(base, cx, type_env, diags)?),
-            index: Box::new(lower_expr(index, cx, type_env, diags)?),
+            base: Box::new(lower_expr(base, cx, diags)?),
+            index: Box::new(lower_expr(index, cx, diags)?),
         }),
         HirExprKind::Unsupported { message } => {
             diags.push(
@@ -4394,8 +3189,7 @@ mod tests {
                 return_shape: ReturnShape::Plain,
                 receiver_struct: Some("counter".into()),
                 method_name: Some("inc".into()),
-                returns_receiver: false, // test
-                returns_structs: vec![],
+                returns_receiver: false,
                 span,
             }],
             methods,

@@ -471,9 +471,9 @@ $ n2 = c.inc().inc().value()
 
 **Always:** params / rebind / assignment **copy the binding**.
 
-**Implementation (MIR):** monomorphic free-fn call sites flow named-struct types
-onto callee parameters so `f(c)` with `c: % conn` makes methods on the param
-resolve (`c.read`). See `collect_free_fn_param_structs` in `echo_mir`.
+**Implementation:** the checker types a parameter from its call sites, so
+`f(c)` with `c: % conn` makes methods on the parameter resolve (`c.read`); MIR
+dispatches on that type (see *Method typing vs runtime* below).
 
 **What that copies** depends on the value class — there is **no** freestanding
 userland “pointer type” between them.

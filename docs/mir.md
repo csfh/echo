@@ -199,6 +199,6 @@ field keys. Not a map; no methods table.
 
 ## Named-struct unions
 
-- HIR `returns_structs: Vec` — empty / one / many from valued `^` named lits.
-- MIR seeds monomorphic `__fnret_*` only when `len == 1`.
-- `% Type` match arms **refine** a name scrutinee in `type_env` for the arm body.
+A function that returns different `%` structs has a union type in the checker.
+A `% Type` match arm narrows a name scrutinee (`| s { … }`) to that struct for the arm body, and
+the arm's method calls dispatch on the narrowed type like any other receiver.

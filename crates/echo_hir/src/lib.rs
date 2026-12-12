@@ -73,9 +73,6 @@ pub struct HirBody {
     pub method_name: Option<String>,
     /// True when every value return is the receiver (`.`) — for self-typed chains.
     pub returns_receiver: bool,
-    /// Named struct types of plain valued `^` paths (one or more).
-    /// Empty = not pure named-struct returns. Single = monomorphic. Multiple = **union**.
-    pub returns_structs: Vec<String>,
     /// Span of the bind that introduced this body.
     pub span: Span,
 }
@@ -356,7 +353,6 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
                     frame.insert(name.clone(), symbol.clone());
                 }
                 let body_hir = lower_block(&body, &mut cx);
-                let returns_structs = body_returns_named_structs(&body);
                 cx.bodies.push(HirBody {
                     symbol: symbol.clone(),
                     params,
@@ -365,7 +361,6 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
                     receiver_struct: None,
                     method_name: None,
                     returns_receiver: false,
-                    returns_structs,
                     span,
                 });
                 top.push(HirStmt::Bind {
@@ -383,166 +378,12 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
         }
     }
 
-    // Propagate `returns_structs` through free-fn call chains (incl. unions).
-    refine_free_fn_returns_structs(&mut bodies);
-
     HirModule {
         bodies,
         entry: top,
         methods,
         struct_fields,
         import_modules: import_modules.clone(),
-    }
-}
-
-/// Fixpoint: free functions that only return named structs / calls to known
-/// free-fn struct returns inherit that type set (same module; order-independent).
-fn refine_free_fn_returns_structs(bodies: &mut [HirBody]) {
-    refine_returns_structs(bodies, &HashMap::new());
-}
-
-/// Whole-program form of the return-type fixpoint.
-///
-/// A function (or method) whose every `^` is a named struct, a call to a function
-/// whose struct type is known, or a local bound to one, inherits that type set.
-/// `imported` supplies the facts a single module cannot see: the struct set
-/// returned by an imported free function, keyed `"{import_name}.{symbol}"` (the
-/// qualified form `module.fn()` lowers to). Runs to a fixpoint, so chains of calls
-/// (`a()` returns `b()` returns `module.make()`) resolve. Methods that return the
-/// receiver (`^ .`) keep their own typing. Returns whether any body changed.
-pub fn refine_returns_structs(
-    bodies: &mut [HirBody],
-    imported: &HashMap<String, Vec<String>>,
-) -> bool {
-    let mut changed_any = false;
-    loop {
-        let mut known: HashMap<String, Vec<String>> = imported.clone();
-        known.extend(
-            bodies
-                .iter()
-                .filter(|b| b.receiver_struct.is_none())
-                .filter(|b| !b.returns_structs.is_empty())
-                .map(|b| (b.symbol.clone(), b.returns_structs.clone())),
-        );
-        let mut changed = false;
-        for b in bodies.iter_mut() {
-            if !b.returns_structs.is_empty() || b.returns_receiver {
-                continue;
-            }
-            if let Some(sts) = hir_body_returns_named_structs(&b.body, &known) {
-                b.returns_structs = sts;
-                changed = true;
-            }
-        }
-        if !changed {
-            return changed_any;
-        }
-        changed_any = true;
-    }
-}
-
-/// Like [`body_returns_named_structs`] but on HIR: StructLit, calls to known free
-/// fns, and **locals** bound to those (so `~ m = make(); ^ m` infers `map`).
-/// Returns sorted unique type names (union when multiple).
-fn hir_body_returns_named_structs(
-    body: &[HirStmt],
-    known: &HashMap<String, Vec<String>>,
-) -> Option<Vec<String>> {
-    use std::collections::BTreeSet;
-    let mut found: BTreeSet<String> = BTreeSet::new();
-    let mut any = false;
-    fn expr_named_structs(
-        e: &HirExpr,
-        known: &HashMap<String, Vec<String>>,
-        locals: &HashMap<String, Vec<String>>,
-    ) -> Option<Vec<String>> {
-        match &e.kind {
-            HirExprKind::StructLit { name, .. } if !name.is_empty() => Some(vec![name.clone()]),
-            HirExprKind::Name(n) => locals.get(n).cloned(),
-            HirExprKind::Call { symbol, .. } => known.get(symbol).cloned(),
-            HirExprKind::ModuleCall { module, name, .. } => known
-                .get(&format!("{module}.{name}"))
-                .cloned()
-                .or_else(|| known.get(name).cloned()),
-            HirExprKind::Group(inner) => expr_named_structs(inner, known, locals),
-            _ => None,
-        }
-    }
-    fn walk(
-        stmts: &[HirStmt],
-        known: &HashMap<String, Vec<String>>,
-        locals: &mut HashMap<String, Vec<String>>,
-        found: &mut BTreeSet<String>,
-        any: &mut bool,
-    ) -> bool {
-        for s in stmts {
-            match s {
-                HirStmt::Bind {
-                    name,
-                    init: Some(v),
-                    ..
-                }
-                | HirStmt::Assign { name, value: v, .. } => {
-                    if let Some(tys) = expr_named_structs(v, known, locals) {
-                        locals.insert(name.clone(), tys);
-                    }
-                }
-                HirStmt::Return { value: Some(v), .. } => {
-                    let Some(tys) = expr_named_structs(v, known, locals) else {
-                        return false;
-                    };
-                    *any = true;
-                    for ty in tys {
-                        found.insert(ty);
-                    }
-                }
-                HirStmt::If {
-                    arms, else_body, ..
-                } => {
-                    for (_, body) in arms {
-                        let mut arm_locals = locals.clone();
-                        if !walk(body, known, &mut arm_locals, found, any) {
-                            return false;
-                        }
-                    }
-                    if let Some(body) = else_body {
-                        let mut arm_locals = locals.clone();
-                        if !walk(body, known, &mut arm_locals, found, any) {
-                            return false;
-                        }
-                    }
-                }
-                HirStmt::Match { arms, .. } => {
-                    for arm in arms {
-                        let body = match arm {
-                            HirMatchArm::Ok { body, .. }
-                            | HirMatchArm::Err { body, .. }
-                            | HirMatchArm::Default { body }
-                            | HirMatchArm::Values { body, .. }
-                            | HirMatchArm::Type { body, .. } => body,
-                        };
-                        let mut arm_locals = locals.clone();
-                        if !walk(body, known, &mut arm_locals, found, any) {
-                            return false;
-                        }
-                    }
-                }
-                HirStmt::Loop { body, .. } => {
-                    let mut loop_locals = locals.clone();
-                    if !walk(body, known, &mut loop_locals, found, any) {
-                        return false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        true
-    }
-    let mut locals = HashMap::new();
-    if walk(body, known, &mut locals, &mut found, &mut any) && any {
-        Some(found.into_iter().collect())
-    } else {
-        None
     }
 }
 
@@ -689,7 +530,6 @@ fn lower_block(stmts: &[Stmt], cx: &mut LowerCx<'_>) -> Vec<HirStmt> {
                     frame.insert(name.clone(), symbol.clone());
                 }
                 let body_hir = lower_block(&body, cx);
-                let returns_structs = body_returns_named_structs(&body);
                 cx.bodies.push(HirBody {
                     symbol: symbol.clone(),
                     params,
@@ -698,7 +538,6 @@ fn lower_block(stmts: &[Stmt], cx: &mut LowerCx<'_>) -> Vec<HirStmt> {
                     receiver_struct: None,
                     method_name: None,
                     returns_receiver: false,
-                    returns_structs,
                     span,
                 });
                 HirStmt::Bind {
@@ -751,7 +590,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                         receiver_struct: None,
                         method_name: None,
                         returns_receiver: false,
-                        returns_structs: vec![],
                         span: s.span,
                     });
                     // Evaluate capture names in the **parent** scope as spawn args.
@@ -778,7 +616,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                         receiver_struct: None,
                         method_name: None,
                         returns_receiver: false,
-                        returns_structs: vec![],
                         span: s.span,
                     });
                     HirStmt::TaskSpawn {
@@ -844,7 +681,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                         receiver_struct: None,
                         method_name: None,
                         returns_receiver: false,
-                        returns_structs: vec![],
                         span: s.span,
                     });
                     HirStmt::TaskSpawn {
@@ -868,7 +704,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     receiver_struct: None,
                     method_name: None,
                     returns_receiver: false,
-                    returns_structs: vec![],
                     span: s.span,
                 });
                 HirStmt::TaskJoin {
@@ -1156,7 +991,6 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
             let return_shape = effects_in_stmts(body).shape();
             let symbol = cx.alloc_nested_symbol();
             let body_hir = lower_block(body, cx);
-            let returns_structs = body_returns_named_structs(body);
             cx.bodies.push(HirBody {
                 symbol: symbol.clone(),
                 params: params.iter().map(|p| p.name.clone()).collect(),
@@ -1165,7 +999,6 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
                 receiver_struct: None,
                 method_name: None,
                 returns_receiver: false,
-                returns_structs,
                 span,
             });
             HirExprKind::FnRef { symbol }
@@ -1191,11 +1024,6 @@ fn extract_struct_methods(
                     // Receiver-typed ok payload when every valued `^` is `.` (incl. result
                     // methods: `! err` / `^ .` so `make().seed(…)` still types as `map`).
                     let returns_receiver = body_returns_only_receiver(body);
-                    let returns_structs = if returns_receiver {
-                        vec![struct_name.clone()]
-                    } else {
-                        body_returns_named_structs(body)
-                    };
                     let body_hir = lower_block(body, cx);
                     cx.bodies.push(HirBody {
                         symbol: fname.clone(),
@@ -1205,7 +1033,6 @@ fn extract_struct_methods(
                         receiver_struct: Some(struct_name.clone()),
                         method_name: Some(b.name.name.clone()),
                         returns_receiver,
-                        returns_structs,
                         span: b.span,
                     });
                     methods
@@ -1216,66 +1043,6 @@ fn extract_struct_methods(
             }
             _ => {}
         }
-    }
-}
-
-/// If every valued plain `^` is a named struct lit, return the sorted unique type
-/// names (one = monomorphic, several = **union**). Empty vec if no pure named-struct returns.
-fn body_returns_named_structs(body: &[Stmt]) -> Vec<String> {
-    use std::collections::BTreeSet;
-    let mut found: BTreeSet<String> = BTreeSet::new();
-    let mut any = false;
-    fn walk(stmts: &[Stmt], found: &mut BTreeSet<String>, any: &mut bool) -> bool {
-        for s in stmts {
-            match s {
-                Stmt::Return(r) => {
-                    if let Some(v) = &r.value {
-                        match v {
-                            Expr::StructLit { path, .. } if !path.is_empty() => {
-                                let ty = path.last().unwrap().name.clone();
-                                found.insert(ty);
-                                *any = true;
-                            }
-                            _ => return false,
-                        }
-                    }
-                }
-                Stmt::If(i) => {
-                    if !walk(&i.body, found, any) {
-                        return false;
-                    }
-                }
-                Stmt::ElseIf(i) => {
-                    if !walk(&i.body, found, any) {
-                        return false;
-                    }
-                }
-                Stmt::Else(e) => {
-                    if !walk(&e.body, found, any) {
-                        return false;
-                    }
-                }
-                Stmt::Loop(l) => {
-                    if !walk(&l.body, found, any) {
-                        return false;
-                    }
-                }
-                Stmt::Match(m) => {
-                    for arm in &m.arms {
-                        if !walk(&arm.body, found, any) {
-                            return false;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        true
-    }
-    if walk(body, &mut found, &mut any) && any {
-        found.into_iter().collect()
-    } else {
-        Vec::new()
     }
 }
 
@@ -1383,69 +1150,6 @@ mod tests {
         assert_eq!(parse_duration_nanos("100us").unwrap(), 100_000);
         assert_eq!(parse_duration_nanos("2m").unwrap(), 120_000_000_000);
         assert_eq!(parse_duration_nanos("1h").unwrap(), 3_600_000_000_000);
-    }
-
-    fn returns_of(
-        src: &str,
-        imports: &[&str],
-        imported: &[(&str, &str)],
-    ) -> HashMap<String, Vec<String>> {
-        let mut map = SourceMap::new();
-        let id = map.add("t.echo", src);
-        let parsed = parse(map.get(id).unwrap());
-        let file = parsed.file.expect("ast");
-        let names: HashSet<String> = imports.iter().map(|s| (*s).to_string()).collect();
-        let mut hir = lower_file(&file, &names);
-        let imported: HashMap<String, Vec<String>> = imported
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), vec![(*v).to_string()]))
-            .collect();
-        refine_returns_structs(&mut hir.bodies, &imported);
-        hir.bodies
-            .iter()
-            .map(|b| (b.symbol.clone(), b.returns_structs.clone()))
-            .collect()
-    }
-
-    const RETURN_SRC: &str = "% counter {\n    ~ n = 0\n}\n\
-        $ lit = () {\n    ^ counter { n: 1 }\n}\n\
-        $ via_import = () {\n    ^ other.make()\n}\n\
-        $ via_local = () {\n    ~ c = other.make()\n    ^ c\n}\n\
-        $ chained = () {\n    ^ via_import()\n}\n\
-        $ unknown = () {\n    ^ other.nothing()\n}\n\
-        % holder {\n    $ build = () {\n        ^ other.make()\n    }\n}\n";
-
-    /// A function's returned struct type follows imported calls, locals bound to
-    /// them and chains of functions, for functions and methods alike. Without the
-    /// imported facts none of them resolve.
-    #[test]
-    fn returns_structs_follow_imported_calls_chains_and_methods() {
-        let with = returns_of(RETURN_SRC, &["other"], &[("other.make", "counter")]);
-        let counter = vec!["counter".to_string()];
-        for name in [
-            "lit",
-            "via_import",
-            "via_local",
-            "chained",
-            "__m_holder_build",
-        ] {
-            assert_eq!(with.get(name), Some(&counter), "{name}: {with:?}");
-        }
-        assert_eq!(
-            with.get("unknown"),
-            Some(&Vec::new()),
-            "unresolvable stays untyped"
-        );
-
-        let without = returns_of(RETURN_SRC, &["other"], &[]);
-        assert_eq!(
-            without.get("lit"),
-            Some(&counter),
-            "a local literal needs no import"
-        );
-        for name in ["via_import", "via_local", "chained", "__m_holder_build"] {
-            assert_eq!(without.get(name), Some(&Vec::new()), "{name}: {without:?}");
-        }
     }
 
     /// `+ module.f(args)` schedules the imported function itself, with the arguments

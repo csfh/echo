@@ -1,0 +1,39 @@
+; A function returning two structs has a union type; each `% T` arm narrows the scrutinee,
+; so `s.area()` in the arm calls that struct's method.
+/ std/io
+/ std/str
+
+% circle {
+    ~ r = 7
+    $ area = () {
+        ^ .r * .r
+    }
+}
+% rect {
+    ~ w = 2
+    $ area = () {
+        ^ .w * 10
+    }
+}
+$ shape = (k) {
+    ? k == 0 {
+        ^ circle {}
+    }
+    ^ rect {}
+}
+$ show = (k) {
+    $ s = shape(k)
+    | s {
+        % circle {
+            io.print(str.from_int(s.area()))
+        }
+        % rect {
+            io.print(str.from_int(s.area()))
+        }
+        : {
+            io.print("other")
+        }
+    }
+}
+show(0)
+show(1)

@@ -11,7 +11,6 @@ use echo_hir::lower_file;
 use echo_mir::{
     CallTarget, LoweredProgram, MirCfg, MirExpr, MirFn, MirOp, MirPrim, MirProgram, MirRetShape,
     ModuleLowerInput, StrPart, TAG_ERR, TAG_NONE, Terminator, lower_program,
-    refine_cross_module_returns,
 };
 use echo_resolver::{ProjectChecked, VirtualSources, check_entry_virtual, module_bind_name};
 use echo_runtime::{
@@ -148,8 +147,7 @@ fn execute_checked(project: &ProjectChecked, _sources: &VirtualSources) -> Resul
 }
 
 fn lower_checked(project: &ProjectChecked) -> Result<LoweredProgram, String> {
-    let mut inputs = package_modules(project);
-    refine_cross_module_returns(&mut inputs);
+    let inputs = package_modules(project);
     let lowered = lower_program(project.graph.entry.clone(), &inputs);
     if lowered.diagnostics.error_count() > 0 {
         return Err(format!(
