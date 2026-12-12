@@ -19,12 +19,12 @@ use echo_codegen::{decode_ir_artifact, emit_llvm_with, encode_ir_artifact};
 /// Re-export for hosts (`xo`, tests).
 pub use echo_codegen::OptLevel;
 use echo_diagnostics::Diagnostics;
-use echo_hir::{HirExprKind, HirModule, HirStmt, lower_file};
+use echo_hir::{HirModule, HirStmt, lower_file};
 use echo_mir::{LoweredProgram, MirProgram, ModuleLowerInput, lower_program};
 use echo_resolver::{
     ProjectChecked, ResolveParseCacheStats, check_entry_with_overlays, module_bind_name,
 };
-use echo_semantics::{BindingKind, SemanticModel, TypeTable, ValueKind};
+use echo_semantics::{BindingKind, SemanticModel, TypeTable};
 use echo_source::Span;
 use echo_std::is_runtime_module_path;
 
@@ -142,7 +142,7 @@ fn package_modules(checked: &ProjectChecked) -> Vec<AnalyzedModule> {
     out
 }
 
-/// Derive MIR-facing facts from HIR + import set (analysis ownership).
+/// The names a module binds, for editor navigation (types are in `types`).
 fn build_semantic_model(hir: &HirModule, import_names: &HashSet<String>) -> SemanticModel {
     let mut model = SemanticModel::new();
     let dummy = Span::new(
@@ -151,43 +151,18 @@ fn build_semantic_model(hir: &HirModule, import_names: &HashSet<String>) -> Sema
         echo_source::BytePos(0),
     );
     for name in import_names {
-        model.introduce_in_scope(
-            name.clone(),
-            BindingKind::Module,
-            ValueKind::Module,
-            dummy,
-            0,
-        );
+        model.introduce(name.clone(), BindingKind::Module, dummy);
     }
     for f in &hir.bodies {
-        if let (Some(st), Some(mname)) = (&f.receiver_struct, &f.method_name) {
-            model.set_method_returns_receiver(st.clone(), mname.clone(), f.returns_receiver);
-        }
-        // Each function body walks scopes from root 0 for ownership facts.
         for p in &f.params {
-            if p == echo_hir::RECV_PARAM {
-                if let Some(st) = &f.receiver_struct {
-                    model.introduce_in_scope(
-                        p.clone(),
-                        BindingKind::Immutable,
-                        ValueKind::Struct { name: st.clone() },
-                        f.span,
-                        0,
-                    );
-                }
-            } else {
-                model.introduce_in_scope(
-                    p.clone(),
-                    BindingKind::Immutable,
-                    ValueKind::Unknown,
-                    f.span,
-                    0,
-                );
+            let is_unnamed_recv = p == echo_hir::RECV_PARAM && f.receiver_struct.is_none();
+            if !is_unnamed_recv {
+                model.introduce(p.clone(), BindingKind::Immutable, f.span);
             }
         }
-        collect_stmt_facts(&f.body, &mut model, 0);
+        collect_binds(&f.body, &mut model);
     }
-    collect_stmt_facts(&hir.entry, &mut model, 0);
+    collect_binds(&hir.entry, &mut model);
     model
 }
 
@@ -199,178 +174,54 @@ fn binding_from_leader(leader: BindLeader) -> BindingKind {
     }
 }
 
-fn value_kind_of_expr(e: &echo_hir::HirExpr, model: &SemanticModel) -> ValueKind {
-    match &e.kind {
-        HirExprKind::Int { .. } => ValueKind::Int,
-        HirExprKind::Bool(_) => ValueKind::Bool,
-        HirExprKind::StringLit { .. } => ValueKind::String,
-        HirExprKind::List(_) => ValueKind::List,
-        HirExprKind::StructLit { name, .. } if !name.is_empty() => {
-            ValueKind::Struct { name: name.clone() }
-        }
-        // Anonymous product `{ k: v }` — runtime object, not a `%` type for methods.
-        HirExprKind::StructLit { name, .. } if name.is_empty() => ValueKind::Unknown,
-        HirExprKind::Name(n) => {
-            if let Some(st) = model.struct_of(n) {
-                ValueKind::Struct {
-                    name: st.to_string(),
-                }
-            } else if model.is_module_import(n) {
-                ValueKind::Module
-            } else {
-                model
-                    .binds
-                    .get(n)
-                    .map(|b| b.value_kind.clone())
-                    .unwrap_or(ValueKind::Unknown)
-            }
-        }
-        HirExprKind::MethodCall {
-            receiver, method, ..
-        } => {
-            // Receiver's struct type (name, chained self-return, or nested).
-            let recv_st = value_kind_of_expr(receiver, model)
-                .struct_name()
-                .map(str::to_string)
-                .or_else(|| {
-                    if let HirExprKind::Name(n) = &receiver.kind {
-                        model.struct_of(n).map(str::to_string)
-                    } else {
-                        None
-                    }
-                });
-            if let Some(st) = recv_st {
-                if model
-                    .returns_receiver
-                    .get(&(st.clone(), method.clone()))
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    return ValueKind::Struct { name: st };
-                }
-            }
-            ValueKind::Unknown
-        }
-        HirExprKind::Group(inner) => value_kind_of_expr(inner, model),
-        _ => ValueKind::Unknown,
-    }
-}
-
-fn collect_stmt_facts(stmts: &[HirStmt], model: &mut SemanticModel, scope: u32) {
+fn collect_binds(stmts: &[HirStmt], model: &mut SemanticModel) {
+    use echo_hir::HirMatchArm;
     for s in stmts {
         match s {
             HirStmt::Bind {
-                leader,
-                name,
-                init,
-                span,
-            } => {
-                let vk = init
-                    .as_ref()
-                    .map(|e| value_kind_of_expr(e, model))
-                    .unwrap_or(ValueKind::Unknown);
-                model.introduce_in_scope(
-                    name.clone(),
-                    binding_from_leader(*leader),
-                    vk,
-                    *span,
-                    scope,
-                );
-            }
-            HirStmt::Assign { name, value, span } => {
-                let vk = value_kind_of_expr(value, model);
-                if let HirExprKind::Name(from) = &value.kind {
-                    model.copy_struct_type(from, name);
-                }
-                // Reassign keeps introduction owning_scope (introduce_in_scope).
-                model.introduce_in_scope(name.clone(), BindingKind::Mutable, vk, *span, scope);
+                leader, name, span, ..
+            } => model.introduce(name.clone(), binding_from_leader(*leader), *span),
+            HirStmt::Assign { name, span, .. } => {
+                model.introduce(name.clone(), BindingKind::Mutable, *span);
             }
             HirStmt::If {
                 arms, else_body, ..
             } => {
                 for (_, body) in arms {
-                    let sid = model.alloc_scope();
-                    collect_stmt_facts(body, model, sid);
+                    collect_binds(body, model);
                 }
                 if let Some(b) = else_body {
-                    let sid = model.alloc_scope();
-                    collect_stmt_facts(b, model, sid);
+                    collect_binds(b, model);
                 }
             }
-            HirStmt::Match { arms, .. } => {
+            HirStmt::Match { arms, span, .. } => {
                 for arm in arms {
-                    let sid = model.alloc_scope();
                     match arm {
-                        echo_hir::HirMatchArm::Ok { name, body }
-                        | echo_hir::HirMatchArm::Err { name, body } => {
-                            model.introduce_in_scope(
-                                name.clone(),
-                                BindingKind::Immutable,
-                                ValueKind::Unknown,
-                                Span::new(
-                                    echo_source::SourceId::from_u32(0),
-                                    echo_source::BytePos(0),
-                                    echo_source::BytePos(0),
-                                ),
-                                sid,
-                            );
-                            collect_stmt_facts(body, model, sid);
+                        HirMatchArm::Ok { name, body } | HirMatchArm::Err { name, body } => {
+                            model.introduce(name.clone(), BindingKind::Immutable, *span);
+                            collect_binds(body, model);
                         }
-                        echo_hir::HirMatchArm::Default { body }
-                        | echo_hir::HirMatchArm::Values { body, .. }
-                        | echo_hir::HirMatchArm::Type { body, .. } => {
-                            collect_stmt_facts(body, model, sid);
-                        }
+                        HirMatchArm::Default { body }
+                        | HirMatchArm::Values { body, .. }
+                        | HirMatchArm::Type { body, .. } => collect_binds(body, model),
                     }
                 }
             }
-            HirStmt::Loop { body, .. } => {
-                let sid = model.alloc_scope();
-                collect_stmt_facts(body, model, sid);
-            }
-            HirStmt::TaskSpawn { bind, span, .. } | HirStmt::TaskSpawnFn { bind, span, .. } => {
+            HirStmt::Loop { body, .. } => collect_binds(body, model),
+            HirStmt::TaskSpawn { bind, span, .. }
+            | HirStmt::TaskSpawnFn { bind, span, .. }
+            | HirStmt::TaskJoin { bind, span, .. } => {
                 if let Some(name) = bind {
-                    model.introduce_in_scope(
-                        name.clone(),
-                        BindingKind::Immutable,
-                        ValueKind::Unknown,
-                        *span,
-                        scope,
-                    );
-                }
-            }
-            HirStmt::TaskJoin { bind, span, .. } => {
-                if let Some(name) = bind {
-                    model.introduce_in_scope(
-                        name.clone(),
-                        BindingKind::Immutable,
-                        ValueKind::Unknown,
-                        *span,
-                        scope,
-                    );
+                    model.introduce(name.clone(), BindingKind::Immutable, *span);
                 }
             }
             HirStmt::EffectBlock { bind, body, span } => {
-                let sid = model.alloc_scope();
-                collect_stmt_facts(body, model, sid);
+                collect_binds(body, model);
                 if let Some(name) = bind {
-                    model.introduce_in_scope(
-                        name.clone(),
-                        BindingKind::Immutable,
-                        ValueKind::Unknown,
-                        *span,
-                        scope,
-                    );
+                    model.introduce(name.clone(), BindingKind::Immutable, *span);
                 }
             }
-            HirStmt::FieldAssign { .. }
-            | HirStmt::IndexAssign { .. }
-            | HirStmt::Return { .. }
-            | HirStmt::ErrorReturn { .. }
-            | HirStmt::Break { .. }
-            | HirStmt::Continue { .. }
-            | HirStmt::Expr(_)
-            | HirStmt::Unsupported { .. } => {}
+            _ => {}
         }
     }
 }
@@ -389,7 +240,6 @@ pub fn lower_to_mir(product: &AnalysisProduct) -> Result<LoweredProgram, Diagnos
             hir: m.hir.clone(),
             imports: m.imports.clone(),
             exports: m.exports.clone(),
-            semantic: m.semantic.clone(),
             types: m.types.clone(),
         })
         .collect();
@@ -867,8 +717,10 @@ $ box = counter {{ n: 1 }}
         let _ = fs::remove_dir_all(root);
     }
 
+    /// A bind is recorded for navigation, and its type is the checker's, read at
+    /// the bind name's span.
     #[test]
-    fn semantic_model_records_struct_bind() {
+    fn bind_names_carry_the_checker_type() {
         let (root, path) = temp_echo(
             "\
 % counter {
@@ -887,11 +739,21 @@ $ c = counter { n: 0 }
         );
         assert!(product.is_ok(), "{:?}", product.diagnostics.items());
         let m = &product.modules[0];
-        assert_eq!(m.semantic.struct_of("c"), Some("counter"));
-        assert!(matches!(
-            m.semantic.binds.get("c").map(|b| &b.value_kind),
-            Some(ValueKind::Struct { name }) if name == "counter"
-        ));
+        assert_eq!(m.semantic.binds["c"].binding, BindingKind::Immutable);
+        let name_span = m
+            .file
+            .as_ref()
+            .and_then(|f| {
+                f.stmts.iter().find_map(|s| match s {
+                    echo_ast::Stmt::Bind(b) if b.name.name == "c" => Some(b.name.span),
+                    _ => None,
+                })
+            })
+            .expect("bind c");
+        assert_eq!(
+            m.types.of(name_span),
+            Some(&echo_semantics::Type::Named("counter".into()))
+        );
         let mir = lower_to_mir(&product).expect("lower");
         let top = mir
             .program
@@ -900,40 +762,12 @@ $ c = counter { n: 0 }
             .find(|f| f.name == "__toplevel")
             .expect("toplevel");
         assert!(!top.cfg.blocks.is_empty(), "CFG must be attached on lower");
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn ownership_facts_nested_bind_scope() {
-        let (root, path) = temp_echo(
-            "\
-$ outer = [1]
-? 1 == 1 {
-    $ inner = [2]
-    ^ outer[0] + inner[0]
-}
-^ 0
-",
-        );
-        let product = analyze(
-            &path,
-            &AnalyzeOptions {
-                use_cache: false,
-                ..Default::default()
-            },
-        );
-        assert!(product.is_ok(), "{:?}", product.diagnostics.items());
-        let m = &product.modules[0];
-        assert_eq!(m.semantic.owning_scope_of("outer"), Some(0));
-        let inner_scope = m.semantic.owning_scope_of("inner");
         assert!(
-            matches!(inner_scope, Some(s) if s > 0),
-            "inner bind must have nested owning_scope, got {inner_scope:?}"
+            top.debug_vars
+                .contains(&("c".to_string(), "counter".to_string())),
+            "{:?}",
+            top.debug_vars
         );
-        // Managed kinds flagged for lifetime.
-        assert!(echo_semantics::SemanticModel::is_managed_kind(
-            &m.semantic.binds["outer"].value_kind
-        ));
         let _ = fs::remove_dir_all(root);
     }
 

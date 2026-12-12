@@ -70,7 +70,7 @@ Language Spec (ADR 0015). The **executable contract** is `echo26/` via `e26`.
           │
           ▼
 ┌───────────────────┐
-│  echo_pipeline    │  AnalysisProduct (AST+HIR+SemanticModel+facts+spans)
+│  echo_pipeline    │  AnalysisProduct (AST+HIR+TypeTable+facts+spans)
 │                   │  lower only if is_ok()
 └─────────┬─────────┘
           │

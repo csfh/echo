@@ -22,7 +22,7 @@ echo_pipeline::analyze / compile_to_llvm   ← hosts call this (xo, tests)
     ├─ echo_index           ModuleFacts
     ├─ echo_resolver        closed graph, imports, %/@ merge
     ├─ echo_semantics       validate → Diagnostics
-    ├─ AnalysisProduct      File + HIR + SemanticModel + import/method facts + spans
+    ├─ AnalysisProduct      File + HIR + TypeTable + bind names + import/method facts + spans
     ├─ MIR SSA CFG          structured → CFG → φ/rename; codegen consumes cfg
     │         │ only if is_ok()
     ├─ echo_mir             MirProgram (structured executable IR)

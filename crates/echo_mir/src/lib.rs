@@ -12,7 +12,6 @@ mod repr;
 mod scalars;
 mod simplify;
 mod ssa;
-mod value_class;
 
 pub use cfg::{
     BlockId, MirBlock, MirCfg, MirOp, Terminator, match_payload_names, structured_to_cfg,
@@ -24,7 +23,6 @@ pub use repr::{MirRepr, analyze_reprs};
 pub use scalars::BodyTypes;
 pub use simplify::simplify_local;
 pub use ssa::construct_ssa;
-pub use value_class::ValueClass;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,7 +32,7 @@ use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_hir::{
     HirBody, HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirModule, HirStmt, RECV_PARAM,
 };
-use echo_semantics::{ConstValue, ReturnShape, SemanticModel, Type, TypeTable};
+use echo_semantics::{ConstValue, ReturnShape, Type, TypeTable};
 use echo_std::{is_runtime_module_path, runtime_native_symbol};
 
 /// Stable crate identity for workspace linkage checks.
@@ -159,7 +157,7 @@ pub struct MirFn {
     /// Local escape classification for SSA names (allocations / boxes).
     pub escapes: HashMap<String, EscapeClass>,
     pub ret: MirRetShape,
-    /// Checker kind labels for params/locals (`ValueKind::as_di_label`).
+    /// Checked type labels for params/locals (debug info).
     pub debug_vars: Vec<(String, String)>,
 }
 
@@ -413,8 +411,6 @@ pub struct LoweredProgram {
 pub struct ModuleLowerInput {
     pub path: PathBuf,
     pub hir: HirModule,
-    /// Analysis facts: struct typing, binds — MIR must not invent these.
-    pub semantic: SemanticModel,
     /// Import bind name → **module root** (file or directory for folder modules).
     pub imports: HashMap<String, PathBuf>,
     /// Names listed in `\\ export` (for cross-module value getters only).
@@ -625,7 +621,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     MirExpr::ConstI64(0)
                 };
             let (cfg, reprs, escapes) = finish_cfg(body.clone(), ret, &f.params, fallthrough);
-            let debug_vars = debug_vars_from_semantic(&f.params, &body, &m.semantic);
+            let debug_vars = debug_vars(&f.params, &body, &facts, f.receiver_struct.as_deref());
             functions.push(MirFn {
                 module_path: m.path.clone(),
                 name: f.symbol.clone(),
@@ -695,7 +691,6 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 let body = vec![MirStmt::ReturnOk(value, None)];
                 let (cfg, reprs, escapes) =
                     finish_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
-                let debug_vars = debug_vars_from_semantic(&[], &body, &m.semantic);
                 functions.push(MirFn {
                     module_path: m.path.clone(),
                     name: getter,
@@ -705,7 +700,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     reprs,
                     escapes,
                     ret: MirRetShape::Plain,
-                    debug_vars,
+                    debug_vars: vec![],
                 });
             }
         }
@@ -738,10 +733,11 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     &mut diagnostics,
                 );
                 if !body.is_empty() {
-                    let body = inject_lifetime(body, &BodyTypes::of_body(&top, &m.types));
+                    let facts = BodyTypes::of_body(&top, &m.types);
+                    let body = inject_lifetime(body, &facts);
                     let (cfg, reprs, escapes) =
                         finish_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
-                    let debug_vars = debug_vars_from_semantic(&[], &body, &m.semantic);
+                    let debug_vars = debug_vars(&[], &body, &facts, None);
                     functions.push(MirFn {
                         module_path: m.path.clone(),
                         name: "__toplevel".into(),
@@ -791,20 +787,28 @@ fn finish_cfg(
     (cfg, reprs, escapes)
 }
 
-fn debug_vars_from_semantic(
+/// Debug-info variables: each parameter and bound name of the body, labelled
+/// with its checked type (`unknown` when its uses disagree, are untyped or
+/// were never settled).
+fn debug_vars(
     params: &[String],
     body: &[MirStmt],
-    semantic: &SemanticModel,
+    facts: &BodyTypes,
+    receiver: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut names: HashSet<String> = params.iter().cloned().collect();
     collect_debug_names(body, &mut names);
     let mut out: Vec<(String, String)> = names
         .into_iter()
-        .filter_map(|n| {
-            semantic
-                .binds
-                .get(&n)
-                .map(|b| (n, b.value_kind.as_di_label().to_string()))
+        .filter(|n| params.contains(n) || facts.is_known(n))
+        .map(|n| {
+            let label = match (n.as_str(), receiver) {
+                (RECV_PARAM, Some(st)) => st.to_string(),
+                _ => facts
+                    .type_of(&n)
+                    .map_or_else(|| "unknown".to_string(), Type::label),
+            };
+            (n, label)
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3128,20 +3132,10 @@ mod tests {
     #[test]
     fn lowers_cfg_on_every_function() {
         use echo_hir::{HirExpr, HirExprKind, HirModule, HirStmt};
-        use echo_semantics::{BindingKind, ValueKind};
         use echo_source::{BytePos, SourceId, Span};
 
         let span = Span::new(SourceId::from_u32(0), BytePos(0), BytePos(1));
         let path = PathBuf::from("/tmp/t.echo");
-        let mut semantic = SemanticModel::new();
-        semantic.introduce(
-            "c",
-            BindingKind::Immutable,
-            ValueKind::Struct {
-                name: "counter".into(),
-            },
-            span,
-        );
         let mut methods = HashMap::new();
         let mut counter_m = HashMap::new();
         counter_m.insert("inc".into(), "counter_inc".into());
@@ -3188,8 +3182,6 @@ mod tests {
                 }],
                 return_shape: ReturnShape::Plain,
                 receiver_struct: Some("counter".into()),
-                method_name: Some("inc".into()),
-                returns_receiver: false,
                 span,
             }],
             methods,
@@ -3201,7 +3193,6 @@ mod tests {
             types: TypeTable::default(),
             path: path.clone(),
             hir,
-            semantic,
             imports: HashMap::new(),
             exports: vec![],
         };
@@ -3243,7 +3234,6 @@ mod tests {
             types,
             path: path.clone(),
             hir: echo_hir::lower_file(&file, &HashSet::new()),
-            semantic: SemanticModel::new(),
             imports: HashMap::new(),
             exports: vec![],
         };

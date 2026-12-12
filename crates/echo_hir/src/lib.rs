@@ -69,10 +69,6 @@ pub struct HirBody {
     pub return_shape: ReturnShape,
     /// When set, this is a method of that struct (`params[0]` is [`RECV_PARAM`]).
     pub receiver_struct: Option<String>,
-    /// Surface method member name when [`receiver_struct`] is set.
-    pub method_name: Option<String>,
-    /// True when every value return is the receiver (`.`) — for self-typed chains.
-    pub returns_receiver: bool,
     /// Span of the bind that introduced this body.
     pub span: Span,
 }
@@ -359,8 +355,6 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
                     body: body_hir,
                     return_shape,
                     receiver_struct: None,
-                    method_name: None,
-                    returns_receiver: false,
                     span,
                 });
                 top.push(HirStmt::Bind {
@@ -536,8 +530,6 @@ fn lower_block(stmts: &[Stmt], cx: &mut LowerCx<'_>) -> Vec<HirStmt> {
                     body: body_hir,
                     return_shape,
                     receiver_struct: None,
-                    method_name: None,
-                    returns_receiver: false,
                     span,
                 });
                 HirStmt::Bind {
@@ -588,8 +580,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                         body: body_hir,
                         return_shape,
                         receiver_struct: None,
-                        method_name: None,
-                        returns_receiver: false,
                         span: s.span,
                     });
                     // Evaluate capture names in the **parent** scope as spawn args.
@@ -614,8 +604,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                         body: body_hir,
                         return_shape,
                         receiver_struct: None,
-                        method_name: None,
-                        returns_receiver: false,
                         span: s.span,
                     });
                     HirStmt::TaskSpawn {
@@ -679,8 +667,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                         }],
                         return_shape: ReturnShape::Plain,
                         receiver_struct: None,
-                        method_name: None,
-                        returns_receiver: false,
                         span: s.span,
                     });
                     HirStmt::TaskSpawn {
@@ -702,8 +688,6 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     body: body_hir,
                     return_shape,
                     receiver_struct: None,
-                    method_name: None,
-                    returns_receiver: false,
                     span: s.span,
                 });
                 HirStmt::TaskJoin {
@@ -997,8 +981,6 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
                 body: body_hir,
                 return_shape,
                 receiver_struct: None,
-                method_name: None,
-                returns_receiver: false,
                 span,
             });
             HirExprKind::FnRef { symbol }
@@ -1021,9 +1003,6 @@ fn extract_struct_methods(
                     let mut p = vec![RECV_PARAM.into()];
                     p.extend(params.iter().map(|x| x.name.clone()));
                     let return_shape = effects_in_stmts(body).shape();
-                    // Receiver-typed ok payload when every valued `^` is `.` (incl. result
-                    // methods: `! err` / `^ .` so `make().seed(…)` still types as `map`).
-                    let returns_receiver = body_returns_only_receiver(body);
                     let body_hir = lower_block(body, cx);
                     cx.bodies.push(HirBody {
                         symbol: fname.clone(),
@@ -1031,8 +1010,6 @@ fn extract_struct_methods(
                         body: body_hir,
                         return_shape,
                         receiver_struct: Some(struct_name.clone()),
-                        method_name: Some(b.name.name.clone()),
-                        returns_receiver,
                         span: b.span,
                     });
                     methods
@@ -1044,43 +1021,6 @@ fn extract_struct_methods(
             _ => {}
         }
     }
-}
-
-/// True if this method should be treated as returning the receiver for typing
-/// and fall-off: every valued `^` is bare `.`, or there is no valued `^`
-/// (plain fall-off → `.` per locked rule).
-///
-/// Call only for **methods**. Free functions always pass `false`.
-fn body_returns_only_receiver(body: &[Stmt]) -> bool {
-    let mut all_recv_or_empty = true;
-    fn walk(stmts: &[Stmt], all_recv_or_empty: &mut bool) {
-        for s in stmts {
-            match s {
-                Stmt::Return(r) => {
-                    if let Some(v) = &r.value {
-                        if !matches!(v, Expr::Receiver { .. }) {
-                            *all_recv_or_empty = false;
-                        }
-                    }
-                    // bare `^` is option none — not a self-return; leave as-is
-                    // (option-shaped methods are rare; fall-off rule is plain only).
-                }
-                Stmt::If(i) => walk(&i.body, all_recv_or_empty),
-                Stmt::ElseIf(i) => walk(&i.body, all_recv_or_empty),
-                Stmt::Else(e) => walk(&e.body, all_recv_or_empty),
-                Stmt::Loop(l) => walk(&l.body, all_recv_or_empty),
-                Stmt::Match(m) => {
-                    for arm in &m.arms {
-                        walk(&arm.body, all_recv_or_empty);
-                    }
-                }
-                Stmt::Bind(b) if matches!(&b.init, Some(Expr::Fn { .. })) => {}
-                _ => {}
-            }
-        }
-    }
-    walk(body, &mut all_recv_or_empty);
-    all_recv_or_empty
 }
 
 /// Record data fields (and optional defaults) for struct lit checking / lower.

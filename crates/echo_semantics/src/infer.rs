@@ -256,7 +256,8 @@ impl Env {
 /// Final inferred type of every expression in one file, keyed by span.
 ///
 /// The single source of truth for value types after checking: lowering reads
-/// it instead of re-deriving kinds from syntax or names.
+/// it instead of re-deriving kinds from syntax or names. Keyed by the span of
+/// each expression, and of each bind name and parameter where it is declared.
 #[derive(Debug, Clone, Default)]
 pub struct TypeTable {
     exprs: HashMap<Span, Type>,
@@ -544,10 +545,12 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
             if let Some(Expr::Fn { params, body, span }) = &b.init {
                 let ft = infer_fn_type(env, params, body, None);
                 env.bind(&b.name.name, ft.clone());
+                env.types.insert(b.name.span, ft.clone());
                 env.funs.insert(b.name.name.clone(), ft);
                 let _ = span;
             } else if let Some(init) = &b.init {
                 let ty = infer_expr(env, init);
+                env.types.insert(b.name.span, ty.clone());
                 if b.leader == BindLeader::Tilde {
                     if let Some(old) = env.lookup(&b.name.name) {
                         env.unify(&old, &ty, b.name.span);
@@ -898,6 +901,7 @@ fn infer_fn_type(
     }
     for (p, t) in params.iter().zip(param_tys.iter()) {
         env.bind(&p.name, t.clone());
+        env.types.insert(p.span, t.clone());
     }
     for st in body {
         infer_stmt(env, st);

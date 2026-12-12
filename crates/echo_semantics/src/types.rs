@@ -114,6 +114,16 @@ impl Type {
         }
     }
 
+    /// The type for people to read (hover, debug info): a variable nothing
+    /// settled is `unknown`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Type::Var(_) => "unknown".to_string(),
+            t => t.to_string(),
+        }
+    }
+
     /// The width of a scalar type (inverse of [`Type::from_width`]).
     #[must_use]
     pub fn width(&self) -> Option<echo_ast::Width> {
@@ -336,5 +346,11 @@ mod tests {
             assert_eq!(Type::from_width(w).width(), Some(w));
         }
         assert_eq!(Type::String.width(), None);
+    }
+
+    #[test]
+    fn an_unsettled_variable_reads_unknown() {
+        assert_eq!(Type::Var(VarId(3)).label(), "unknown");
+        assert_eq!(Type::list(Type::String).label(), "list[string]");
     }
 }

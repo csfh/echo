@@ -43,7 +43,7 @@ AnalysisProduct                 echo_pipeline::analyze
         │
         │  only if is_ok()
         ▼
-MirProgram                      echo_mir::lower_program (SemanticModel + HIR facts)
+MirProgram                      echo_mir::lower_program (HIR + checker TypeTable)
   MirFn { body, cfg: SSA MirCfg, … }
         │
         ▼
@@ -93,7 +93,7 @@ Each item: **gap** → **SOTA requirement** → **status**.
 | G6 | Docs diagram contradicted live call graph | Docs match reality | **Closed** — this file + architecture/pipeline updates |
 | G7 | No line/column map in `echo_source` | Line maps for IDE-quality diags | **Closed** — `LineMap` on `SourceFile`; `xo` emits `path:line:col`; LSP still uses UTF-16 `byte_to_position` |
 | G8 | MIR is structured (If/Loop), not BB/SSA | CFG/SSA + repr handoff for **hyper-optimizable LLVM IR** | **Closed** — CFG → SSA → repr → simplify → escape → simplify → LLVM; generic mid-end is LLVM ([`mir.md`](mir.md)) |
-| G9 | Full DefId / region type system | Industrial type IR | **Partial** — `SemanticModel` (`BindId`, `ValueKind`, `value_struct`) packaged on `AnalyzedModule`; not full industrial types |
+| G9 | Full DefId / region type system | Industrial type IR | **Partial** — one checker `TypeTable` (span → `Type`) per module on `AnalyzedModule`; no DefIds or region types |
 | G10 | Full IDE (hover, complete, goto) | Rich LSP | **Closed** — `echo_lsp` full depth on shared pipeline (see [`lsp.md`](lsp.md)) |
 | G11 | No LLVM mid-end / `-O` model | Same `OptLevel` → `default<On>` for JIT+AOT; verify gates | **Closed** — shared `OptLevel`; O0 skips passes; Oz is size pipeline; IR/AOT cache keys safe; `xo ir|run|build` |
 
@@ -104,12 +104,12 @@ Each item: **gap** → **SOTA requirement** → **status**.
 ```text
 Source → Lex → Parse/AST → Index → Graph resolve
        → Semantics (validate + facts)
-       → AnalysisProduct { AST + HIR + SemanticModel + imports/exports/methods + diags + spans }
+       → AnalysisProduct { AST + HIR + TypeTable + bind names + imports/exports/methods + diags + spans }
        → MIR structured body → CFG → SSA → repr → simplify → escape → simplify
        → Codegen → LLVM `default<On>` (O0 = no mid-end) → AOT | JIT
 ```
 
-**Rule:** hosts never call `echo_hir::lower_file` on an AST that was not packaged into an `AnalysisProduct` for the same analysis session, and never lower when `!is_ok()`. MIR seeds struct typing only from `SemanticModel` (+ flow of `StructLit` / copy of known names).
+**Rule:** hosts never call `echo_hir::lower_file` on an AST that was not packaged into an `AnalysisProduct` for the same analysis session, and never lower when `!is_ok()`. MIR reads value types only from the checker's `TypeTable`.
 
 **MIR rule:** language semantics, native representations, and Echo/ABI-aware
 escape + `NoEscape` box elision ([`mir.md`](mir.md)). LLVM owns constprop, GVN,
@@ -136,12 +136,12 @@ LICM, IV, DCE, and general mid-end opts at `-O1`…`-O3`/`-Oz`.
 |-----|-----|
 | G1, G4, G5 | `crates/echo_pipeline` — `analyze`, `lower_to_mir`, `compile_to_llvm` |
 | Overlay IR cache isolation | `compile_to_llvm` **skips** IR get/put when `overlays` non-empty |
-| G2 | `lower_file(file, import_module_names)` classifies ModuleCall/Field; methods on HIR; MIR method resolve from `SemanticModel` |
+| G2 | `lower_file(file, import_module_names)` classifies ModuleCall/Field; methods on HIR; MIR method resolve from the checker's `TypeTable` |
 | G3 | `HirExpr` / `HirStmt` carry `span: Span`; product keeps `File` |
 | G6 | `docs/sota-gaps.md`, `architecture.md`, `pipeline.md` |
 | G7 | `echo_source::LineMap`; `xo` `emit_diags` line:col; MIR diags `.with_span` |
 | G8 | `structured_to_cfg` + `construct_ssa` + CFG codegen; ForIn → prims; MatchTagged + `MatchPayload` |
-| G9 | `echo_semantics::SemanticModel` on `AnalyzedModule` |
+| G9 | `echo_semantics::TypeTable` on `AnalyzedModule` |
 | G10 | `echo_lsp` features over `analyze` / index / `format_source` |
 
 ---

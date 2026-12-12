@@ -174,7 +174,7 @@ Every ABI slot is still an `i64`. The runtime **always** knows concrete kind
 Implementer map (GC stance, layers, status): [`memory.md`](memory.md).
 
 **Product law:** every managed allocation has an owning **lexical or dynamic
-scope**. Semantics records ownership facts (`owning_scope`); MIR lowers scope
+scope**. MIR finds scopes from the body's lexical structure and lowers scope
 transitions to
 explicit **promotion**, **demotion**, and **release**. Every CFG edge that
 leaves a scope **deterministically disposes** of values still owned by that

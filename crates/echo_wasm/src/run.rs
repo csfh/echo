@@ -23,8 +23,6 @@ use echo_runtime::{
     string_handle_from_utf8, struct_get_value, struct_new_value, struct_set_value,
     struct_type_is_value, with_print_capture,
 };
-use echo_semantics::SemanticModel;
-use echo_source::{BytePos, SourceId, Span};
 use echo_std::is_runtime_module_path;
 use serde::Serialize;
 
@@ -186,32 +184,15 @@ pub(crate) fn package_modules(checked: &ProjectChecked) -> Vec<ModuleLowerInput>
                 ..echo_hir::HirModule::default()
             },
         };
-        let semantic = slim_semantic(&import_names);
         out.push(ModuleLowerInput {
             path: unit.path.clone(),
             hir,
             imports,
             exports,
-            semantic,
             types: checked.types.get(&unit.path).cloned().unwrap_or_default(),
         });
     }
     out
-}
-
-fn slim_semantic(import_names: &std::collections::HashSet<String>) -> SemanticModel {
-    let mut model = SemanticModel::new();
-    let dummy = Span::new(SourceId::from_u32(0), BytePos(0), BytePos(0));
-    for name in import_names {
-        model.introduce_in_scope(
-            name.clone(),
-            echo_semantics::BindingKind::Module,
-            echo_semantics::ValueKind::Module,
-            dummy,
-            0,
-        );
-    }
-    model
 }
 
 fn runtime_export_allowed(export: &str) -> bool {

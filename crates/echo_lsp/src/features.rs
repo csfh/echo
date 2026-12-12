@@ -11,7 +11,7 @@ use echo_index::{ModuleFacts, extract};
 use echo_lexer::{TokenKind, lex};
 use echo_parser::format_source;
 use echo_pipeline::{AnalysisProduct, AnalyzeOptions, AnalyzedModule, analyze};
-use echo_semantics::{BindingKind, ValueKind};
+use echo_semantics::{BindingKind, Type};
 use echo_source::{SourceFile, SourceId, Span};
 use echo_syntax::LeaderKind;
 
@@ -101,8 +101,12 @@ fn hover_text(module: &AnalyzedModule, hit: &NameHit) -> String {
     };
     if let Some(fact) = module.semantic.binds.get(&hit.name) {
         let kind = binding_kind_label(fact.binding);
-        let value = value_kind_label(&fact.value_kind);
-        return format!("`{}` — {role}\n{kind}; {value}", hit.name);
+        // The checker's type of this occurrence (use, bind name or parameter).
+        let ty = module
+            .types
+            .of(hit.span)
+            .map_or_else(|| "unknown".to_string(), Type::label);
+        return format!("`{}` — {role}\n{kind}; {ty}", hit.name);
     }
     if let Some(file) = module.file.as_ref() {
         let facts = extract(file);
@@ -134,18 +138,6 @@ fn binding_kind_label(k: BindingKind) -> &'static str {
         BindingKind::Const => "const (#)",
         BindingKind::Struct => "struct type (%)",
         BindingKind::Module => "module (/)",
-    }
-}
-
-fn value_kind_label(v: &ValueKind) -> String {
-    match v {
-        ValueKind::Unknown => "value unknown".into(),
-        ValueKind::Int => "int".into(),
-        ValueKind::Bool => "bool".into(),
-        ValueKind::String => "string".into(),
-        ValueKind::List => "list".into(),
-        ValueKind::Struct { name } => format!("struct {name}"),
-        ValueKind::Module => "module object".into(),
     }
 }
 
@@ -579,7 +571,7 @@ pub fn completion(
                         BindingKind::Const => CompletionKind::Constant,
                         _ => CompletionKind::Variable,
                     },
-                    detail: Some(value_kind_label(&fact.value_kind)),
+                    detail: Some(binding_kind_label(fact.binding).into()),
                     insert_text: None,
                 });
             }
@@ -1233,8 +1225,25 @@ mod tests {
         let pos = byte_to_position(src, off as u32);
         let h = hover(&product, &path, src, pos).expect("hover");
         assert!(h.contents.contains("answer"), "{}", h.contents);
+        assert!(
+            h.contents.ends_with("; i64"),
+            "the checker's type: {}",
+            h.contents
+        );
         let d = definition(&product, &path, src, pos).expect("def");
         assert_eq!(d.range.start.line, 0);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A parameter at its declaration has the type its uses settle.
+    #[test]
+    fn hover_on_a_parameter_shows_its_checked_type() {
+        let src = "$ f = (a) {\n    ^ a + 1\n}\n$ x = f(2)\n";
+        let path = temp_src("hover_param", src);
+        let product = analysis_product(&path, &HashMap::new(), false);
+        let pos = byte_to_position(src, src.find("(a)").unwrap() as u32 + 1);
+        let h = hover(&product, &path, src, pos).expect("hover");
+        assert!(h.contents.ends_with("; i64"), "{}", h.contents);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

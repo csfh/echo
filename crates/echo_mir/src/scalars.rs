@@ -26,6 +26,10 @@ pub struct BodyTypes {
     scalar_return: bool,
     /// Names whose every value and use is typed float, with the native repr.
     float_names: HashMap<String, MirRepr>,
+    /// Names whose every value and use has the same checked type.
+    name_types: HashMap<String, Type>,
+    /// Every name the body binds or uses.
+    seen: HashSet<String>,
 }
 
 impl BodyTypes {
@@ -45,6 +49,19 @@ impl BodyTypes {
     #[must_use]
     pub fn returns_scalar(&self) -> bool {
         self.scalar_return
+    }
+
+    /// True when `name` is bound or used in the body's source (not a lowering
+    /// temporary).
+    #[must_use]
+    pub fn is_known(&self, name: &str) -> bool {
+        self.seen.contains(name)
+    }
+
+    /// The one checked type of every value and use of `name`, if they agree.
+    #[must_use]
+    pub fn type_of(&self, name: &str) -> Option<&Type> {
+        self.name_types.get(name)
     }
 
     /// Facts from the checker's types for `body`.
@@ -68,6 +85,12 @@ impl BodyTypes {
                 .iter()
                 .filter_map(|(n, e)| Some((n.clone(), e.float_repr()?)))
                 .collect(),
+            name_types: w
+                .names
+                .iter()
+                .filter_map(|(n, e)| Some((n.clone(), e.ty.clone()?)))
+                .collect(),
+            seen: w.names.keys().cloned().collect(),
             scalar_return: w.returns.is_scalar(),
         }
     }
@@ -100,12 +123,14 @@ fn float_repr_of(t: &Type) -> Option<MirRepr> {
 
 /// Everything known about one name: each typed value or use adds to it, and
 /// a missing type (`None`) counts against every fact.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Evidence {
     seen: bool,
     all_scalar: bool,
     /// The float repr every piece agreed on; `None` once one disagrees.
     float: Option<MirRepr>,
+    /// The type every piece agreed on; `None` once one disagrees.
+    ty: Option<Type>,
 }
 
 impl Evidence {
@@ -117,18 +142,22 @@ impl Evidence {
             if self.float != float {
                 self.float = None;
             }
+            if self.ty.as_ref() != ty {
+                self.ty = None;
+            }
         } else {
             self.all_scalar = scalar;
             self.float = float;
+            self.ty = ty.cloned();
         }
         self.seen = true;
     }
 
-    fn is_scalar(self) -> bool {
+    fn is_scalar(&self) -> bool {
         self.seen && self.all_scalar
     }
 
-    fn float_repr(self) -> Option<MirRepr> {
+    fn float_repr(&self) -> Option<MirRepr> {
         self.float.filter(|_| self.seen)
     }
 }
@@ -442,6 +471,8 @@ mod tests {
             scalar_names: ["i", "n"].map(String::from).into(),
             scalar_return: true,
             float_names: HashMap::new(),
+            name_types: HashMap::new(),
+            seen: HashSet::new(),
         };
         let body = vec![
             MirStmt::Set {

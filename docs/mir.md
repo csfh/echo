@@ -10,8 +10,7 @@ Mid-level, backend-neutral executable intermediate representation.
 
 ## Value class (language pass semantics)
 
-Distinct from storage [`MirRepr`](../crates/echo_mir/src/repr.rs). API:
-`echo_mir::ValueClass` (`value_class.rs`).
+Distinct from storage [`MirRepr`](../crates/echo_mir/src/repr.rs).
 
 Rich `p"…{name}…"` lowers to `MirExpr::LocatorInterp` (same `{name}` / `{.field}`
 parts as `StringInterp`). Const-only names still bake to `LocatorLit`. Codegen
@@ -26,9 +25,7 @@ Rich `b"…{name}…"` lowers to `MirExpr::BytesInterp`. Const-only names bake t
 | **RefValue** | struct, list | copy reference (share) |
 | **StaticValue** | int/float/bool/string/bytes/… | copy value |
 
-`ValueClass::from_value_kind` / `from_mir_repr` / `from_hir_expr` classify for
-tests and future lower seeds. ABI handle packing for strings is still
-StaticValue in the language model.
+ABI handle packing for strings is still StaticValue in the language model.
 
 ## Ironclad goal
 

@@ -21,8 +21,10 @@ by lowering.
 3. **Executable lowering and codegen run only when `product.is_ok()`.**
 4. HIR lowering classifies module vs value operations using the analysis import
    set; method tables live on `HirModule` from the same lower.
-5. MIR seeds struct/method typing from `SemanticModel` only (plus flow of
-   struct literals and copies of known names); it does not invent types.
+5. MIR reads value types only from the checker's `TypeTable` (by span); it
+   does not invent types. *(Amended 2026-12-11: MIR's own name-keyed struct
+   flow was removed; `SemanticModel` now holds bind names for editor
+   navigation only.)*
 6. Each `MirFn` carries a structured `body` and an SSA **`MirCfg`** (basic
    blocks, terminators, φ-nodes, versioned names). **Codegen emits from the
    SSA CFG.**

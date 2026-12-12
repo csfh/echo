@@ -17,7 +17,7 @@ pub use const_eval::{
 };
 pub use effect::{ReturnShape, effects_in_stmts};
 pub use infer::{TypeTable, infer_last_expr_type};
-pub use model::{BindFact, BindId, SemanticModel, ValueKind};
+pub use model::{BindFact, SemanticModel};
 pub use types::Type;
 
 use std::collections::HashMap;

@@ -168,7 +168,8 @@ See [`incremental.md`](incremental.md).
   `Terminator::ReturnOk`) via a `LineMap` on the function’s module file. Ops
   without a span keep the last location (or the function’s line 1 / column 1).
 - Parameters and locals: `DILocalVariable` + `DIBasicType` named with the
-  checker’s kind label (`ValueKind::as_di_label`: `i64`, `string`, `bool`, …).
+  checker’s type for that name in the body (`i64`, `string`, `list[string]`, a
+  struct name; `unknown` when its uses disagree or never settled).
   Those names are diagnostic labels, not a user type language. `llvm.dbg.declare`
   is omitted: inkwell 0.9 on LLVM 22 treats the declare record as an instruction
   and aborts emit.
