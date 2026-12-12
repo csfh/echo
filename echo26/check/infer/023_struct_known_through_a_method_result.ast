@@ -1,0 +1,24 @@
+file
+  import
+    seg std
+    seg net
+    seg tcp
+  bind_dollar
+    name lis
+    call
+      field listen
+        name tcp
+      string_rich
+  bind_dollar
+    name server
+    call
+      field accept
+        name lis
+  bind_dollar
+    name n
+    binary Add
+      call
+        field read
+          name server
+        number 64
+      number 1

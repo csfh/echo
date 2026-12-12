@@ -1,0 +1,7 @@
+; Struct types come from one registry for the whole program: `lis.accept()` returns a
+; `conn` (defined in a file this one never imports by name), so its methods are typed.
+/ std/net/tcp
+
+$ lis = tcp.listen("127.0.0.1:39880")
+$ server = lis.accept()
+$ n = server.read(64) + 1

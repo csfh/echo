@@ -58,8 +58,6 @@ pub struct ModuleExport {
     /// closed there: its open number kinds already defaulted. `None` when the
     /// defining module was not checked first (a reported import cycle).
     pub ty: Option<Type>,
-    /// Members of a `%` struct export, from the defining module's check.
-    pub members: Vec<StructMember>,
 }
 
 /// One member of an exported `%` struct.
@@ -72,6 +70,12 @@ pub struct StructMember {
     /// A data field with a default (`~ n = 0`).
     pub has_default: bool,
 }
+
+/// Struct name → members, from every file checked so far. Struct names are
+/// unique in a program (`res-struct-dup-primary`), so one registry serves
+/// every file: a `conn` met only as `listener.accept()`'s result still has
+/// its methods.
+pub type StructTypes = HashMap<String, Vec<StructMember>>;
 
 /// Types a checked module offers its importers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,18 +139,20 @@ pub fn check_file_with_modules(file: &File, modules: &[ImportedModule]) -> Diagn
 /// Check and keep the inferred types (see [`TypeTable`]).
 #[must_use]
 pub fn check_file_typed(file: &File, modules: &[ImportedModule]) -> (Diagnostics, TypeTable) {
-    let (diagnostics, types, _) = check_file_exports(file, modules);
+    let (diagnostics, types, _) = check_file_exports(file, modules, &StructTypes::new());
     (diagnostics, types)
 }
 
 /// Check, keep the inferred types and the types this file exports.
+/// `structs` holds the members of structs defined in files checked before.
 #[must_use]
 pub fn check_file_exports(
     file: &File,
     modules: &[ImportedModule],
+    structs: &StructTypes,
 ) -> (Diagnostics, TypeTable, ExportTypes) {
     let mut diagnostics = check::analyze(file, modules);
-    let (inferred, types, exports) = infer::infer_file(file, modules);
+    let (inferred, types, exports) = infer::infer_file(file, modules, structs);
     for d in inferred.into_iter() {
         diagnostics.push(d);
     }
@@ -413,7 +419,6 @@ mod tests {
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -445,7 +450,6 @@ mod tests {
             return_shape: Some(ReturnShape::Plain),
             arity: None,
             ty,
-            members: vec![],
         }
     }
 
@@ -457,11 +461,15 @@ mod tests {
         }
     }
 
-    fn exports_of(src: &str, modules: &[ImportedModule]) -> (Vec<String>, ExportTypes) {
+    fn exports_of(
+        src: &str,
+        modules: &[ImportedModule],
+        structs: &StructTypes,
+    ) -> (Vec<String>, ExportTypes) {
         let mut map = SourceMap::new();
         let id = map.add("t.echo", src);
         let file = parse(map.get(id).unwrap()).file.unwrap();
-        let (d, _, x) = check_file_exports(&file, modules);
+        let (d, _, x) = check_file_exports(&file, modules, structs);
         (d.items().iter().filter_map(|i| i.code.clone()).collect(), x)
     }
 
@@ -482,10 +490,10 @@ mod tests {
                 }],
             )
         };
-        let (codes, x) = exports_of(src, &[it(true)]);
+        let (codes, x) = exports_of(src, &[it(true)], &StructTypes::new());
         assert_eq!(x.binds["add"], func(vec![Type::Int, Type::Int], Type::Int));
         assert!(codes.iter().any(|c| c == "sem-type-mismatch"), "{codes:?}");
-        let (codes, x) = exports_of(src, &[it(false)]);
+        let (codes, x) = exports_of(src, &[it(false)], &StructTypes::new());
         assert_eq!(
             x.binds["add"],
             func(vec![Type::Float, Type::Float], Type::Float)
@@ -493,28 +501,31 @@ mod tests {
         assert!(codes.is_empty(), "{codes:?}");
     }
 
-    /// An imported struct brings its members' types: a method call on a value
-    /// made in another module is typed by that module's check.
+    /// A struct checked in another file brings its members' types: a method
+    /// call on a value made there is typed by that file's check.
     #[test]
-    fn imported_struct_members_type_method_calls() {
-        let boxed = ModuleExport {
-            members: vec![StructMember {
+    fn struct_members_from_other_files_type_method_calls() {
+        let structs: StructTypes = [(
+            "box".to_string(),
+            vec![StructMember {
                 name: "get".into(),
                 ty: func(vec![], Type::Float),
                 method: true,
                 has_default: false,
             }],
-            ..export("box", BindingKind::Struct, None)
-        };
+        )]
+        .into();
         let make = export(
             "make",
             BindingKind::Immutable,
             Some(func(vec![], Type::Named("box".into()))),
         );
-        let m = module("m", false, vec![boxed, make]);
-        let (codes, _) = exports_of("$ b = m.make()\n$ x = b.get() + 1.5\n", &[m.clone()]);
+        let m = module("m", false, vec![make]);
+        let ok = "$ b = m.make()\n$ x = b.get() + 1.5\n";
+        let (codes, _) = exports_of(ok, &[m.clone()], &structs);
         assert!(codes.is_empty(), "{codes:?}");
-        let (codes, _) = exports_of("$ b = m.make()\n$ y = b.get() + 1\n", &[m]);
+        let bad = "$ b = m.make()\n$ y = b.get() + 1\n";
+        let (codes, _) = exports_of(bad, &[m], &structs);
         assert!(codes.iter().any(|c| c == "sem-type-mismatch"), "{codes:?}");
     }
 
@@ -539,7 +550,6 @@ $ i = m.pick(2) + 1
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
                 ty: None,
-                members: vec![],
             }],
         }];
         let (d, types) = check_file_typed(&file, &modules);
@@ -575,7 +585,6 @@ $ i = m.pick(2) + 1
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -608,7 +617,6 @@ $ i = m.pick(2) + 1
                     return_shape: Some(ReturnShape::Plain),
                     arity: Some(1),
                     ty: None,
-                    members: vec![],
                 }],
             },
             ImportedModule {
@@ -621,7 +629,6 @@ $ i = m.pick(2) + 1
                     return_shape: Some(ReturnShape::Plain),
                     arity: Some(1),
                     ty: Some(Type::func(vec![Type::Value], Type::String)),
-                    members: vec![],
                 }],
             },
         ];
@@ -676,7 +683,6 @@ eq(a, 1)
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -724,7 +730,6 @@ $ n = t.bucket()
                 return_shape: Some(ReturnShape::Plain),
                 arity: Some(1),
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -754,7 +759,6 @@ $ n = t.bucket()
                 return_shape: None,
                 arity: Some(1),
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -1036,7 +1040,6 @@ $ x = f()
                 return_shape: None,
                 arity: None,
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);
@@ -1066,7 +1069,6 @@ $ x = f()
                 return_shape: None,
                 arity: None,
                 ty: None,
-                members: vec![],
             }],
         }];
         let d = check_file_with_modules(&file, &modules);

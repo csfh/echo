@@ -12,7 +12,7 @@ use echo_source::Span;
 use crate::effect::{ReturnShape, effects_in_stmts};
 use crate::types::{Subst, Type, VarId};
 use crate::unify::unify;
-use crate::{BindingKind, ExportTypes, ImportedModule, StructMember};
+use crate::{BindingKind, ExportTypes, ImportedModule, StructMember, StructTypes};
 
 /// Data field vs method slot on a `%` / `@` shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,8 +179,9 @@ impl TypeTable {
 pub fn infer_file(
     file: &File,
     modules: &[ImportedModule],
+    structs: &StructTypes,
 ) -> (Diagnostics, TypeTable, ExportTypes) {
-    let mut env = setup_infer_env(file, modules);
+    let mut env = setup_infer_env(file, modules, structs);
     let suites: Vec<&str> = modules
         .iter()
         .filter(|m| m.suite)
@@ -263,7 +264,7 @@ fn export_types(env: &Env, file: &File) -> ExportTypes {
 /// Used by the REPL eager-eval hint so previews show `i32` / `i64` correctly.
 #[must_use]
 pub fn infer_last_expr_type(file: &File, modules: &[ImportedModule]) -> Option<Type> {
-    let mut env = setup_infer_env(file, modules);
+    let mut env = setup_infer_env(file, modules, &StructTypes::new());
     let last = file.stmts.last()?;
     let Stmt::Expr(expr) = last else {
         return None;
@@ -276,15 +277,15 @@ pub fn infer_last_expr_type(file: &File, modules: &[ImportedModule]) -> Option<T
     Some(env.apply(&ty))
 }
 
-fn setup_infer_env(file: &File, modules: &[ImportedModule]) -> Env {
+fn setup_infer_env(file: &File, modules: &[ImportedModule], structs: &StructTypes) -> Env {
     let mut env = Env::new();
+    for (name, members) in structs {
+        import_struct(&mut env, name, members);
+    }
 
     for m in modules {
         let mut exports = HashMap::new();
         for e in &m.exports {
-            if e.kind == BindingKind::Struct {
-                import_struct(&mut env, &e.name, &e.members);
-            }
             let ty = match e.kind {
                 BindingKind::Struct => Type::Named(e.name.clone()),
                 BindingKind::Module => Type::Module,
@@ -322,7 +323,7 @@ fn setup_infer_env(file: &File, modules: &[ImportedModule]) -> Env {
     env
 }
 
-/// Members of an imported `%` struct, so `m.put(…)` on an imported `map`
+/// Members of a struct checked in another file, so `m.put(…)` on a `map`
 /// has the method's type. A local `@` extension adds to them later.
 fn import_struct(env: &mut Env, name: &str, members: &[StructMember]) {
     for m in members {

@@ -668,12 +668,16 @@ $ v = read(a {})
 $ w = read(b {})       ; error: expected `a`, found `b`
 ```
 
-An imported `%` struct brings its members' types, so `m.put(k, v)` on a `map`
-made by `map.new()` is typed by `std/collections/map.echo`'s own check.
+Struct names are unique in a program, so member types live in one registry
+filled as files are checked (dependencies first). A struct met only as a
+result (`lis.accept()` returns a `conn`) still has its methods typed.
 
-**Gap (2026-12-11):** `echo_mir` still keeps a name-keyed struct map
-(`struct_type_of_expr`) as a fallback for method dispatch. It goes once no
-lowering site needs it.
+**Gap (2026-12-11):** a parameter used only through field reads (`s.db.get(k)`)
+is a dynamic `value` to the checker, even when every call site passes one
+struct. `echo_mir` still recovers those from call sites with a name-keyed
+struct map (`struct_type_of_expr`). Closing this needs deferred member
+constraints in the checker; mentat's `store` is the case that still depends on
+the fallback.
 
 ### Named-struct return unions (locked)
 

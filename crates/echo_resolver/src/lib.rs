@@ -30,7 +30,7 @@ use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_fingerprint::{ArtifactPhase, Fingerprint};
 use echo_index::{ExportKind, PathSeg};
 use echo_semantics::{
-    BindingKind, ExportTypes, ImportedModule, ModuleExport, ReturnShape, StructMember, Type,
+    BindingKind, ExportTypes, ImportedModule, ModuleExport, ReturnShape, StructTypes, Type,
     TypeTable, check_file_exports, effects_in_stmts,
 };
 
@@ -113,6 +113,7 @@ fn run_semantic_checks(
     // Each file's export types, from its own check. Dependencies are checked
     // first, so an importer sees them.
     let mut exported: HashMap<PathBuf, ExportTypes> = HashMap::new();
+    let mut structs = StructTypes::new();
     for unit in dependency_order(graph) {
         let Some(file) = &unit.parsed.file else {
             continue;
@@ -167,18 +168,12 @@ fn run_semantic_checks(
                         .and_then(|x| x.binds.get(&exp.name))
                         .cloned()
                         .or_else(|| runtime_fn_type(target, &exp.name));
-                    let members = if kind == BindingKind::Struct {
-                        struct_members(graph, &exported, target_root, &exp.name)
-                    } else {
-                        vec![]
-                    };
                     exports.push(ModuleExport {
                         name: exp.name.clone(),
                         kind,
                         return_shape,
                         arity: folder_fn_arity(graph, target_root, &exp.name),
                         ty,
-                        members,
                     });
                 }
             }
@@ -191,7 +186,15 @@ fn run_semantic_checks(
             });
         }
 
-        let (checked, types, exports) = check_file_exports(file, &modules);
+        let (checked, types, exports) = check_file_exports(file, &modules, &structs);
+        for (name, members) in &exports.structs {
+            let known = structs.entry(name.clone()).or_default();
+            for m in members {
+                if !known.iter().any(|k| k.name == m.name) {
+                    known.push(m.clone());
+                }
+            }
+        }
         exported.insert(unit.path.clone(), exports);
         for d in checked.into_iter() {
             diagnostics.push(d);
@@ -315,27 +318,6 @@ fn runtime_fn_type(unit: &ModuleUnit, name: &str) -> Option<Type> {
         params,
         type_from_ret_label(ret).unwrap_or(Type::Unknown),
     ))
-}
-
-/// Members of `% name` from every file of the module that defines or extends it.
-fn struct_members(
-    graph: &ResolvedGraph,
-    exported: &HashMap<PathBuf, ExportTypes>,
-    root: &Path,
-    name: &str,
-) -> Vec<StructMember> {
-    let mut out: Vec<StructMember> = Vec::new();
-    for unit in graph.modules.iter().filter(|u| u.module_root == *root) {
-        let Some(members) = exported.get(&unit.path).and_then(|x| x.structs.get(name)) else {
-            continue;
-        };
-        for m in members {
-            if !out.iter().any(|o| o.name == m.name) {
-                out.push(m.clone());
-            }
-        }
-    }
-    out
 }
 
 /// Files with every file they import before them (post-order over import
