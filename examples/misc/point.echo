@@ -12,4 +12,4 @@ io.print(str.from_int(p.x))
 io.print(str.from_int(p.y))
 ~ p.x = p.x + 10
 io.print(str.from_int(p.x))
-io.print(str.from_int(p))
+io.print(str.from_int(p.x + p.y))

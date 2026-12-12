@@ -1,0 +1,121 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name half
+    fn
+      param x
+      if
+        binary Lt
+          name x
+          number 0.0
+        error_return
+          string_rich
+      return
+        binary Div
+          name x
+          number 2.0
+  bind_dollar
+    name neg
+    fn
+      param x
+      return
+        unary Neg
+          name x
+  match
+    call
+      name half
+      number 3.0
+    arm_ok v
+      expr_stmt
+        call
+          field print
+            name io
+          call
+            field from_float
+              name str
+            binary Mul
+              name v
+              name v
+      if
+        binary Gt
+          name v
+          binary Div
+            name v
+            number 2.0
+        expr_stmt
+          call
+            field print
+              name io
+            string_rich
+    arm_err e
+      expr_stmt
+        call
+          field print
+            name io
+          name e
+  bind_dollar
+    name start
+    fn
+      param a
+      task_spawn
+        bind t
+        closure
+          capture a
+          return
+            binary Mul
+              name a
+              number 2.0
+      return
+        name t
+  bind_dollar
+    name j1
+    call
+      name start
+      number 1.25
+  bind_dollar
+    name j2
+    call
+      name start
+      number 0.5
+  task_join
+    bind v1
+    handle
+      name j1
+  task_join
+    bind v2
+    handle
+      name j2
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        binary Mul
+          name v1
+          name v2
+  if
+    binary Gt
+      name v1
+      name v2
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_float
+          name str
+        call
+          name neg
+          number 1.5

@@ -2038,6 +2038,19 @@ fn lower_block(
                 if let Some(m) = lower_stmt(other, fn_ret, cx, type_env, diags) {
                     out.push(m);
                 }
+                // A joined value arrives in the boxed slot: unbox a float.
+                if let HirStmt::TaskJoin {
+                    handle: Some(h),
+                    bind: Some(b),
+                    ..
+                } = other
+                {
+                    if let Some(Type::Task(t)) = cx.types.of(h.span) {
+                        if let Some(to) = float_repr_of(t) {
+                            out.push(unbox_rebind(b, to));
+                        }
+                    }
+                }
             }
         }
     }
@@ -2569,11 +2582,23 @@ fn lower_match(
                 }
                 ok_body = lower_block(body, fn_ret, cx, type_env, diags);
                 type_env.remove(name);
+                let ok_ty = match cx.types.of(scrutinee.span) {
+                    Some(Type::Option(t) | Type::Result { ok: t, .. }) => Some(&**t),
+                    _ => None,
+                };
+                if let Some(to) = ok_ty.and_then(float_repr_of) {
+                    ok_body.insert(0, unbox_rebind(name, to));
+                }
             }
             HirMatchArm::Err { name, body } => {
                 has_tagged = true;
                 err_name = Some(name.clone());
                 err_body = lower_block(body, fn_ret, cx, type_env, diags);
+                if let Some(Type::Result { err, .. }) = cx.types.of(scrutinee.span) {
+                    if let Some(to) = float_repr_of(err) {
+                        err_body.insert(0, unbox_rebind(name, to));
+                    }
+                }
             }
             HirMatchArm::Default { body } => {
                 has_tagged = true;
@@ -4870,6 +4895,40 @@ mod tests {
             body_dbg.contains("box_get"),
             "expected param method → box_get; body={body_dbg}"
         );
+    }
+
+    /// Lower one checked source file the way the pipeline does.
+    fn lower_checked(src: &str) -> LoweredProgram {
+        let mut map = echo_source::SourceMap::new();
+        let id = map.add("t.echo", src);
+        let file = echo_parser::parse(map.get(id).unwrap()).file.expect("ast");
+        let (_, types) = echo_semantics::check_file_typed(&file, &[]);
+        let path = PathBuf::from("t.echo");
+        let input = ModuleLowerInput {
+            types,
+            path: path.clone(),
+            hir: echo_hir::lower_file(&file, &HashSet::new()),
+            semantic: SemanticModel::new(),
+            imports: HashMap::new(),
+            exports: vec![],
+        };
+        lower_program(path, &[input])
+    }
+
+    /// e26 run/fn/015 only sees a failed build; this pins the reason: the
+    /// checker types `v` as `counter`, which has no `len`.
+    #[test]
+    fn missing_method_on_checker_typed_receiver_is_cg_method() {
+        let lowered = lower_checked(
+            "% counter {\n    ~ n = 0\n}\n$ ask = (f) {\n    $ v = f()\n    ^ v.len()\n}\n$ r = ask(() {\n    ^ counter { n: 1 }\n})\n",
+        );
+        let codes: Vec<_> = lowered
+            .diagnostics
+            .items()
+            .iter()
+            .filter_map(|d| d.code.clone())
+            .collect();
+        assert_eq!(codes, vec!["cg-method".to_string()]);
     }
 
     #[test]

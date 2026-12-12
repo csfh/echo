@@ -75,9 +75,10 @@ structured MIR
 
 Floats live in the universal `i64` slot as boxed handles. Lowering reads the
 checker's `TypeTable`: a field read, index read or call the checker types as a
-float is wrapped in `UnboxValue`, and a float parameter or `* v : xs` item over
-`list[float]` is rebound unboxed where it is bound. Arithmetic then sees native
-`f64` operands.
+float is wrapped in `UnboxValue`. A float bound by a parameter, a `* v : xs`
+item over `list[float]`, a match payload (`$ v` / `! e`) or a task join
+(`- v = job` on `task[float]`) is rebound unboxed where it is bound. Arithmetic
+then sees native `f64` operands.
 | `analyze_escapes` | Classify escape with Echo ABI (e.g. non-retaining `runtime.print`); elide `NoEscape` scalar boxes |
 
 ### Scope ownership ops (MIR)

@@ -1,0 +1,43 @@
+; Floats bound by a match payload, a task join and unary minus are unboxed where they are bound:
+; two boxed operands must never be added or compared as handle bits.
+/ std/io
+/ std/str
+
+$ half = (x) {
+    ? x < 0.0 {
+        ! "negative"
+    }
+    ^ x / 2.0
+}
+
+$ neg = (x) {
+    ^ -x
+}
+
+| half(3.0) {
+    $ v {
+        io.print(str.from_float(v * v))
+        ? v > v / 2.0 {
+            io.print("payload gt")
+        }
+    }
+    ! e {
+        io.print(e)
+    }
+}
+
+$ start = (a) {
+    + t = () [a] {
+        ^ a * 2.0
+    }
+    ^ t
+}
+$ j1 = start(1.25)
+$ j2 = start(0.5)
+- v1 = j1
+- v2 = j2
+io.print(str.from_float(v1 * v2))
+? v1 > v2 {
+    io.print("join gt")
+}
+io.print(str.from_float(neg(1.5)))

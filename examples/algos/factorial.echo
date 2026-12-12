@@ -39,7 +39,7 @@ $ factorial_rec = (n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | factorial(5) {
@@ -47,7 +47,7 @@ $ factorial_rec = (n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | factorial(10) {
@@ -55,7 +55,7 @@ $ factorial_rec = (n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | factorial_rec(6) {
@@ -63,7 +63,7 @@ $ factorial_rec = (n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 | factorial(-1) {
@@ -71,7 +71,7 @@ $ factorial_rec = (n) {
         io.print(str.from_int(v))
     }
     ! err {
-        io.print(str.from_int(err))
+        io.print(err)
     }
 }
 

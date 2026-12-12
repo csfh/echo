@@ -604,7 +604,7 @@ See [`stdlib.md`](stdlib.md) § Runtime vs std surface.
 | `/` float ÷ float | float division |
 | int with float | **error** (no implicit mix) |
 | different explicit widths | **error** (see width mixing above) |
-| both operands still unknown | one **open number kind**: a float use or a call site settles it, otherwise it is an int |
+| both operands still unknown | one **open number kind**: a float use or a call site settles it, otherwise it is an int (`-x` on an unknown `x` too) |
 
 A function body is compiled once, so its parameters have one number kind:
 
@@ -618,6 +618,12 @@ $ add = (a, b) {
 $ x = add(1.5, 2.5)     ; add's numbers are floats
 $ y = add(1, 2)         ; error: expected `f64`, found `i64`
 ```
+
+**Gap (2026-12-11):** only call sites in the **same file** settle an open
+number kind. An imported function's parameters are `value` to the importer, so
+a float passed to another module's open-number function reaches a body
+compiled for ints. This closes with typed exports (see *Method typing vs
+runtime*).
 
 ### Function returns (direction)
 

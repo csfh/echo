@@ -909,7 +909,14 @@ fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
                         Type::Int8 => Type::Int8,
                         Type::Int16 => Type::Int16,
                         Type::Int32 => Type::Int32,
-                        Type::Unknown | Type::Var(_) => {
+                        // `-x` with `x` unknown: a number, not yet which kind
+                        // (pinning Int here rejected `neg(1.5)`).
+                        Type::Var(_) => {
+                            let t = env.apply(&t);
+                            env.numeric.push(t.clone());
+                            t
+                        }
+                        Type::Unknown => {
                             env.unify(&t, &Type::Int, *span);
                             Type::Int
                         }
