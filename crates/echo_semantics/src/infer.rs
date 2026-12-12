@@ -557,38 +557,48 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
         }
         Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Import(_) | Stmt::Export(_) => {}
         Stmt::TaskSpawn(s) => {
-            match &s.body {
-                echo_ast::TaskBody::Block(body) => infer_block(env, body),
-                echo_ast::TaskBody::Call(e) => {
-                    let _ = infer_expr(env, e);
+            let result = match &s.body {
+                echo_ast::TaskBody::Block(body) => {
+                    let slot = with_own_return(env, |env| infer_block(env, body));
+                    joined(slot, body)
                 }
+                echo_ast::TaskBody::Call(e) => match infer_expr(env, e) {
+                    // A fallible call's join yields its result to match.
+                    Type::Result { .. } | Type::Option(_) => Type::Value,
+                    t => t,
+                },
                 echo_ast::TaskBody::Closure { captures, body } => {
-                    for c in captures {
-                        let _ = infer_expr(env, &echo_ast::Expr::Name(c.clone()));
-                    }
+                    // A capture is shared by reference: inside the body it has
+                    // its outer type (a fresh variable let a use re-type it).
+                    let outer: Vec<Type> = captures
+                        .iter()
+                        .map(|c| infer_expr(env, &echo_ast::Expr::Name(c.clone())))
+                        .collect();
                     env.push();
-                    for c in captures {
-                        let t = env.fresh();
+                    for (c, t) in captures.iter().zip(outer) {
                         env.bind(&c.name, t);
                     }
-                    for st in body {
-                        infer_stmt(env, st);
-                    }
+                    let slot = with_own_return(env, |env| {
+                        for st in body {
+                            infer_stmt(env, st);
+                        }
+                    });
                     env.pop();
+                    joined(slot, body)
                 }
-            }
+            };
             if let Some(name) = &s.bind {
-                // Task handle is an opaque heap value (i64 bits).
-                let t = env.fresh();
-                env.bind(&name.name, t);
+                env.bind(&name.name, Type::Task(Box::new(result)));
             }
         }
         Stmt::EffectBlock(s) => {
             env.push();
             env.effect_depth += 1;
-            for st in &s.body {
-                infer_stmt(env, st);
-            }
+            with_own_return(env, |env| {
+                for st in &s.body {
+                    infer_stmt(env, st);
+                }
+            });
             env.effect_depth -= 1;
             env.pop();
             if let Some(name) = &s.bind {
@@ -598,18 +608,18 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
         }
         Stmt::TaskJoin(s) => match &s.kind {
             echo_ast::TaskJoinKind::Block { bind, body } => {
-                infer_block(env, body);
+                let slot = with_own_return(env, |env| infer_block(env, body));
                 if let Some(name) = bind {
-                    // Plain immediate-block payloads are i64 at the ABI.
-                    env.bind(&name.name, Type::Int);
+                    env.bind(&name.name, joined(slot, body));
                 }
             }
             echo_ast::TaskJoinKind::Handle { bind, handle } => {
-                let _ = infer_expr(env, handle);
+                let h = infer_expr(env, handle);
+                let result = env.fresh();
+                env.unify(&h, &Type::Task(Box::new(result.clone())), handle.span());
                 if let Some(name) = bind {
-                    // Plain task payloads are i64 at the ABI; result/option joins
-                    // are typically matched, not used as bare values in the REPL.
-                    env.bind(&name.name, Type::Int);
+                    let result = env.apply(&result);
+                    env.bind(&name.name, result);
                 }
             }
         },
@@ -621,6 +631,30 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
         Stmt::Expr(e) => {
             let _ = infer_expr(env, e);
         }
+    }
+}
+
+/// `^` inside a task body, an immediate `-` block or an `&` block ends that
+/// block, not the function around it (`docs/syntax.md`), so it must not unify
+/// with the function's return type. (It did: a function that spawned a task
+/// returning an int and then returned the handle was typed as returning Int.)
+///
+/// Returns the block's own return type.
+fn with_own_return(env: &mut Env, f: impl FnOnce(&mut Env)) -> Type {
+    let own = env.fresh();
+    let prev = env.expected_ret.replace(own.clone());
+    f(env);
+    env.expected_ret = prev;
+    env.apply(&own)
+}
+
+/// What joining a block yields: its `^` type when the block is plain. A block
+/// with `!` or bare `^` joins to a result/option to match, which `task` does
+/// not model yet, so it stays dynamic (`value`).
+fn joined(slot: Type, body: &[Stmt]) -> Type {
+    match crate::effects_in_stmts(body).shape() {
+        crate::ReturnShape::Plain => slot,
+        _ => Type::Value,
     }
 }
 

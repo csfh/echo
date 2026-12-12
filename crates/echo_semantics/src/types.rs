@@ -63,6 +63,9 @@ pub enum Type {
         err: Box<Type>,
     },
     Module,
+    /// Handle of a spawned task (`+ t = …`); the type is what joining it
+    /// (`- v = t`) yields. A heap value, never the result itself.
+    Task(Box<Type>),
     /// Empty list element or unconstrained.
     Unknown,
     /// Universal ABI slot (dynamic payload): unifies with any concrete kind
@@ -242,6 +245,7 @@ impl fmt::Display for Type {
             Type::Option(t) => write!(f, "option[{t}]"),
             Type::Result { ok, err } => write!(f, "result[{ok}, {err}]"),
             Type::Module => write!(f, "module"),
+            Type::Task(t) => write!(f, "task[{t}]"),
             Type::Unknown => write!(f, "unknown"),
             Type::Value => write!(f, "value"),
             Type::Error => write!(f, "error"),
@@ -278,6 +282,7 @@ impl Subst {
                 }
             }
             Type::List(e) => Type::list(self.apply(e)),
+            Type::Task(r) => Type::Task(Box::new(self.apply(r))),
             Type::Anon(fields) => Type::Anon(
                 fields
                     .iter()

@@ -1,0 +1,35 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name start
+    fn
+      task_spawn
+        bind t
+        closure
+          return
+            number 41
+      return
+        name t
+  bind_dollar
+    name job
+    call
+      name start
+  task_join
+    bind v
+    handle
+      name job
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        binary Add
+          name v
+          number 1

@@ -147,6 +147,31 @@ mod tests {
             .collect()
     }
 
+    /// A spawned body's `^` ends the task, so returning the handle types the
+    /// function as returning a `task`, not the task's Int result.
+    #[test]
+    fn task_handle_is_not_its_result() {
+        let start = "$ start = () {\n  + t = () {\n    ^ 41\n  }\n  ^ t\n}\n";
+        let joined = format!("{start}$ job = start()\n- v = job\n$ w = v + 1\n");
+        assert!(codes(&joined).is_empty(), "{:?}", codes(&joined));
+        let misused = format!(
+            "{start}$ next = (n) {{\n  ^ n + 1\n}}\n$ job = start()\n$ w = next(job)\n- v = job\n"
+        );
+        let c = codes(&misused);
+        assert!(c.iter().any(|x| x == "sem-type-mismatch"), "{c:?}");
+    }
+
+    /// Joining yields the task's own result type: a string result can go into
+    /// a list of strings (it used to be typed Int whatever the task returned).
+    #[test]
+    fn join_yields_the_task_result_type() {
+        let src = "$ t = () {\n  + h = () {\n    ^ \"s\"\n  }\n  ^ h\n}\n~ out = [\"\"]\n$ job = t()\n- v = job\n~ out[] = v\n";
+        assert!(codes(src).is_empty(), "{:?}", codes(src));
+        let bad = "$ t = () {\n  + h = () {\n    ^ \"s\"\n  }\n  ^ h\n}\n$ job = t()\n- v = job\n$ w = v + 1\n";
+        let c = codes(bad);
+        assert!(c.iter().any(|x| x == "sem-type-mismatch"), "{c:?}");
+    }
+
     #[test]
     fn dollar_ok() {
         assert!(codes("$ x = 1\n").is_empty());

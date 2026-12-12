@@ -52,6 +52,7 @@ pub fn unify(subst: &mut Subst, a: &Type, b: &Type, span: Span, diags: &mut Diag
         (Type::Duration, Type::Duration) => Type::Duration,
         (Type::Range, Type::Range) => Type::Range,
         (Type::Module, Type::Module) => Type::Module,
+        (Type::Task(x), Type::Task(y)) => Type::Task(Box::new(unify(subst, x, y, span, diags))),
         (Type::Named(x), Type::Named(y)) if x == y => Type::Named(x.clone()),
         // Named vs Named different → not unified here (return paths use Type::union_of).
         (Type::Union(xs), Type::Union(ys)) => {
@@ -171,7 +172,7 @@ fn occurs(v: VarId, t: &Type, subst: &Subst) -> bool {
     let t = subst.apply(t);
     match t {
         Type::Var(w) => v == w,
-        Type::List(e) | Type::Option(e) => occurs(v, &e, subst),
+        Type::List(e) | Type::Option(e) | Type::Task(e) => occurs(v, &e, subst),
         Type::Result { ok, err } => occurs(v, &ok, subst) || occurs(v, &err, subst),
         Type::Fn { params, ret, .. } => {
             params.iter().any(|p| occurs(v, p, subst)) || occurs(v, &ret, subst)

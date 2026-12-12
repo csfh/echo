@@ -1,0 +1,15 @@
+; `^` inside a spawned body ends the task. The spawning function may return the
+; handle, and the joined value is the task's result.
+/ std/io
+/ std/str
+
+$ start = () {
+    + t = () {
+        ^ 41
+    }
+    ^ t
+}
+
+$ job = start()
+- v = job
+io.print(str.from_int(v + 1))

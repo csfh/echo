@@ -1,0 +1,32 @@
+file
+  bind_dollar
+    name start
+    fn
+      task_spawn
+        bind t
+        closure
+          return
+            number 41
+      return
+        name t
+  bind_dollar
+    name next
+    fn
+      param n
+      return
+        binary Add
+          name n
+          number 1
+  bind_dollar
+    name job
+    call
+      name start
+  bind_dollar
+    name wrong
+    call
+      name next
+      name job
+  task_join
+    bind v
+    handle
+      name job

@@ -147,6 +147,7 @@ introduced **by syntax** (or by `%` name for named shapes):
 | **result** | any `!` path in a function (`^` ok / `!` err) — **not** a struct |
 | **option** | bare `^` + valued `^`, no `!` — **not** a struct; **no** `?expr` |
 | function | `(…){ … }` values |
+| task | `+ name = …` (spawn); the handle is joined with `- v = name`. A handle is never its task's result: `^` inside a spawned body (and inside `- { … }` / `& { … }` blocks) ends that block, not the enclosing function |
 | map / set keys | **stdlib** (`/ std/collections/…`); checker key kind often **`value`** |
 
 **`result` / `option` are not user types:** they are return *shapes* of

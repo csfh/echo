@@ -1,0 +1,21 @@
+; Joining a task yields what the task returns: here a string, which can go into a
+; list of strings. (It used to be typed as an int whatever the task returned.)
+/ std/io
+/ std/str
+
+$ start = () {
+    + t = () {
+        ^ str.from_int(12345)
+    }
+    ^ t
+}
+
+~ out = [""]
+$ job = start()
+? 1 == 1 {
+    - v = job
+    $ s = v
+    ~ out[] = s
+}
+$ churn = [str.from_int(99999), str.from_int(88888)]
+io.print(out[1])

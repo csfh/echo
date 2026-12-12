@@ -1,0 +1,16 @@
+; A task handle is a `task`, not the value the task returns. The task body's `^`
+; ends the task; it does not decide the spawning function's return type.
+$ start = () {
+    + t = () {
+        ^ 41
+    }
+    ^ t
+}
+
+$ next = (n) {
+    ^ n + 1
+}
+
+$ job = start()
+$ wrong = next(job)
+- v = job
