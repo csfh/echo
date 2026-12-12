@@ -1,0 +1,7 @@
+; A function body is compiled once, so its parameters have one number kind:
+; `add` used with floats cannot also be used with ints.
+$ add = (a, b) {
+    ^ a + b
+}
+$ x = add(1.5, 2.5)
+$ y = add(1, 2)

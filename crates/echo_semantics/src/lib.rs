@@ -172,6 +172,38 @@ mod tests {
         assert!(c.iter().any(|x| x == "sem-type-mismatch"), "{c:?}");
     }
 
+    /// `a + b` with both unknown leaves one number kind open; a float use or a
+    /// call site settles it, otherwise it defaults to Int at the end.
+    #[test]
+    fn arithmetic_on_unknowns_stays_numeric() {
+        let mid = "$ mid = (a, b) {\n  ^ (a + b) / 2.0\n}\n$ m = mid(1.5, 2.5)\n";
+        assert!(codes(mid).is_empty(), "{:?}", codes(mid));
+        let add_f = "$ add = (a, b) {\n  ^ a + b\n}\n$ x = add(1.5, 2.5)\n";
+        assert!(codes(add_f).is_empty(), "{:?}", codes(add_f));
+        let add_i = "$ add = (a, b) {\n  ^ a + b\n}\n$ x = add(1, 2)\n$ y = x + 1\n";
+        assert!(codes(add_i).is_empty(), "{:?}", codes(add_i));
+        let both = "$ add = (a, b) {\n  ^ a + b\n}\n$ x = add(1.5, 2.5)\n$ y = add(1, 2)\n";
+        let c = codes(both);
+        assert!(c.iter().any(|x| x == "sem-type-mismatch"), "{c:?}");
+    }
+
+    /// With no float use, the open number kind defaults to Int.
+    #[test]
+    fn open_numbers_default_to_int() {
+        let mut map = SourceMap::new();
+        let src = "$ add = (a, b) {\n  ^ a + b\n}\n";
+        let id = map.add("t.echo", src);
+        let file = echo_parser::parse(map.get(id).unwrap()).file.expect("ast");
+        let (_, types) = check_file_typed(&file, &[]);
+        let at = src.find("a + b").expect("a + b") as u32;
+        let span = Span::new(
+            echo_source::SourceId::from_u32(0),
+            echo_source::BytePos(at),
+            echo_source::BytePos(at + 5),
+        );
+        assert_eq!(types.of(span), Some(&Type::Int));
+    }
+
     #[test]
     fn dollar_ok() {
         assert!(codes("$ x = 1\n").is_empty());

@@ -47,6 +47,10 @@ struct Env {
     /// Every inferred expression type, keyed by the expression's span.
     /// Substitution is applied once at the end ([`TypeTable`]).
     types: HashMap<Span, Type>,
+    /// Variables known only to be numbers (`a + b` with both unknown). They
+    /// stay open so a later float use or call site can settle them, and
+    /// default to Int at the end of the file ([`Env::default_numeric`]).
+    numeric: Vec<Type>,
 }
 
 impl Env {
@@ -65,6 +69,23 @@ impl Env {
             expected_ret: None,
             method_receiver: None,
             types: HashMap::new(),
+            numeric: Vec::new(),
+        }
+    }
+
+    /// Is `v` a pending numeric variable?
+    fn is_numeric_var(&self, v: VarId) -> bool {
+        self.numeric
+            .iter()
+            .any(|n| matches!(self.apply(n), Type::Var(w) if w == v))
+    }
+
+    /// Numbers nothing settled are integers (the untagged default).
+    fn default_numeric(&mut self) {
+        for n in std::mem::take(&mut self.numeric) {
+            if let Type::Var(v) = self.apply(&n) {
+                self.subst.insert(v, Type::Int);
+            }
         }
     }
 
@@ -188,6 +209,7 @@ pub fn infer_file(file: &File, modules: &[ImportedModule]) -> (Diagnostics, Type
     for stmt in &file.stmts {
         infer_stmt(&mut env, stmt);
     }
+    env.default_numeric();
     let exprs = env
         .types
         .iter()
@@ -211,6 +233,7 @@ pub fn infer_last_expr_type(file: &File, modules: &[ImportedModule]) -> Option<T
         infer_stmt(&mut env, stmt);
     }
     let ty = infer_expr(&mut env, expr);
+    env.default_numeric();
     Some(env.apply(&ty))
 }
 
@@ -391,6 +414,12 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
             register_struct(env, s);
             env.push();
             for m in &s.members {
+                // Methods were inferred by `register_struct` with `.` typed as
+                // this struct. Inferring them again here, with no receiver,
+                // overwrote their types (a float field read as Int in a method).
+                if matches!(m, Stmt::Bind(b) if matches!(b.init, Some(Expr::Fn { .. }))) {
+                    continue;
+                }
                 infer_stmt(env, m);
             }
             env.pop();
@@ -760,6 +789,8 @@ fn effect_unwrap_ret(env: &Env, t: Type) -> Type {
 ///   must not freeze the caller's element kind to `value`).
 fn pin_free_param_vars(env: &mut Env, t: &Type) {
     match env.apply(t) {
+        // A parameter used in arithmetic is a number, not a dynamic value.
+        Type::Var(v) if env.is_numeric_var(v) => {}
         Type::Var(v) => {
             env.subst.insert(v, Type::Value);
         }
@@ -932,7 +963,7 @@ fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
                     for (i, arg) in args.iter().enumerate() {
                         let at = infer_expr(env, arg);
                         if let Some(p) = params.get(i) {
-                            env.unify(&at, p, arg.span());
+                            env.unify(p, &at, arg.span());
                         }
                     }
                     effect_unwrap_ret(env, env.apply(&ret))
@@ -1274,6 +1305,13 @@ fn numeric_binop(env: &mut Env, lt: &Type, rt: &Type, span: Span, _is_div: bool)
                     .with_code("sem-type-mismatch"),
             );
             Type::Error
+        }
+        // Both unknown: they are the same kind of number, not yet which one.
+        // Pinning them to Int here made `(a + b) / 2.0` a type error.
+        (Type::Var(_), Type::Var(_)) => {
+            let t = env.unify(&lt, &rt, span);
+            env.numeric.push(t.clone());
+            t
         }
         (Type::Var(_), _) | (_, Type::Var(_)) | (Type::Unknown, _) | (_, Type::Unknown) => {
             if is_float_kind(&lt) || is_float_kind(&rt) {

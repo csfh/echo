@@ -604,6 +604,20 @@ See [`stdlib.md`](stdlib.md) § Runtime vs std surface.
 | `/` float ÷ float | float division |
 | int with float | **error** (no implicit mix) |
 | different explicit widths | **error** (see width mixing above) |
+| both operands still unknown | one **open number kind**: a float use or a call site settles it, otherwise it is an int |
+
+A function body is compiled once, so its parameters have one number kind:
+
+```echo
+$ mid = (a, b) {
+    ^ (a + b) / 2.0     ; a, b are floats
+}
+$ add = (a, b) {
+    ^ a + b
+}
+$ x = add(1.5, 2.5)     ; add's numbers are floats
+$ y = add(1, 2)         ; error: expected `f64`, found `i64`
+```
 
 ### Function returns (direction)
 
