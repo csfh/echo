@@ -108,6 +108,21 @@ impl Env {
         Type::Var(id)
     }
 
+    /// A fresh copy of an imported export's type for one use. Each call of
+    /// `math.min` gets its own result variable: a shared one let a float use
+    /// at one call make every call a float (and MIR then unboxed an int).
+    fn instantiate(&mut self, t: &Type) -> Type {
+        let t = self.apply(t);
+        let mut vars = Vec::new();
+        collect_vars(&t, &mut vars);
+        let mut copy = Subst::new();
+        for v in vars {
+            let f = self.fresh();
+            copy.insert(v, f);
+        }
+        copy.apply(&t)
+    }
+
     fn push(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -1011,7 +1026,7 @@ fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
             if let Expr::Name(m) = base.as_ref() {
                 if let Some(exports) = env.modules.get(&m.name).cloned() {
                     if let Some(t) = exports.get(&field.name) {
-                        return env.apply(t);
+                        return env.instantiate(t);
                     }
                 }
             }
@@ -1357,7 +1372,7 @@ fn infer_callee(env: &mut Env, expr: &Expr) -> Type {
         if let Expr::Name(m) = base.as_ref() {
             if let Some(exports) = env.modules.get(&m.name).cloned() {
                 if let Some(t) = exports.get(&field.name) {
-                    return env.apply(t);
+                    return env.instantiate(t);
                 }
             }
         }
@@ -1441,5 +1456,28 @@ fn field_type(env: &mut Env, base: &Type, field: &str, span: Span) -> Type {
             );
             Type::Error
         }
+    }
+}
+
+/// Each type variable in `t`, once.
+fn collect_vars(t: &Type, out: &mut Vec<VarId>) {
+    match t {
+        Type::Var(v) => {
+            if !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        Type::List(e) | Type::Task(e) | Type::Option(e) => collect_vars(e, out),
+        Type::Anon(fields) => fields.iter().for_each(|(_, f)| collect_vars(f, out)),
+        Type::Fn { params, ret, .. } => {
+            params.iter().for_each(|p| collect_vars(p, out));
+            collect_vars(ret, out);
+        }
+        Type::Result { ok, err } => {
+            collect_vars(ok, out);
+            collect_vars(err, out);
+        }
+        Type::Union(xs) => xs.iter().for_each(|x| collect_vars(x, out)),
+        _ => {}
     }
 }

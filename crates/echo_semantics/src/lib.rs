@@ -386,6 +386,44 @@ mod tests {
         );
     }
 
+    /// Each use of an import gets its own copy of the export's type: a float
+    /// use of one `m.pick` call leaves another call an int.
+    #[test]
+    fn each_import_use_has_its_own_result_type() {
+        use echo_source::BytePos;
+        let src = "$ f = m.pick(1) + 1.5
+$ i = m.pick(2) + 1
+";
+        let mut map = SourceMap::new();
+        let id = map.add("t.echo", src);
+        let file = parse(map.get(id).unwrap()).file.unwrap();
+        let modules = [ImportedModule {
+            name: "m".into(),
+            span: Span::new(id, BytePos(0), BytePos(1)),
+            exports: vec![ModuleExport {
+                name: "pick".into(),
+                kind: BindingKind::Immutable,
+                return_shape: Some(ReturnShape::Plain),
+                arity: Some(1),
+                return_ty: None,
+            }],
+        }];
+        let (d, types) = check_file_typed(&file, &modules);
+        assert_eq!(d.error_count(), 0, "{:?}", d.items());
+        let at = |needle: &str| {
+            let start = src.find(needle).unwrap() as u32;
+            types
+                .of(Span::new(
+                    id,
+                    BytePos(start),
+                    BytePos(start + needle.len() as u32),
+                ))
+                .cloned()
+        };
+        assert_eq!(at("m.pick(1)"), Some(Type::Float));
+        assert_eq!(at("m.pick(2)"), Some(Type::Int));
+    }
+
     #[test]
     fn imported_arity_does_not_freeze_arg_kinds() {
         use echo_source::BytePos;

@@ -1,0 +1,9 @@
+; Each call of an imported function has its own result type: a float use of one
+; `math.min` call must not make another call a float (it printed an address).
+/ std/io
+/ std/str
+/ std/math
+
+$ f = math.min(1.5, 1.5)
+io.print(str.from_float(f + 1.0))
+io.print(str.from_int(math.min(7, 3)))
