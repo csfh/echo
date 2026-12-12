@@ -423,6 +423,20 @@ pub struct ModuleLowerInput {
     pub types: TypeTable,
 }
 
+/// Read-only context shared by the lowering functions of one module body.
+#[derive(Clone, Copy)]
+struct Lower<'a> {
+    module_path: &'a Path,
+    imports: &'a HashMap<String, PathBuf>,
+    fn_shapes: &'a HashMap<(PathBuf, String), MirRetShape>,
+    const_env: &'a HashMap<String, ConstValue>,
+    methods: &'a GraphMethods,
+    fields: &'a GraphFields,
+    field_types: &'a GraphFieldTypes,
+    /// The checker's final type for every expression, by span.
+    types: &'a TypeTable,
+}
+
 /// Does module `dep` belong to the import root `root` (a file, or a folder module)?
 fn module_in_import_root(dep: &ModuleLowerInput, root: &Path) -> bool {
     dep.path == root || dep.path.parent() == Some(root) || dep.path.starts_with(root)
@@ -528,7 +542,9 @@ struct MethodTarget {
 type GraphMethods = HashMap<String, HashMap<String, MethodTarget>>;
 
 /// Graph-wide data fields: `struct` → field → optional default HIR expr.
-type GraphFields = HashMap<String, HashMap<String, Option<echo_hir::HirExpr>>>;
+/// `struct` → its data fields with optional defaults, in declaration order (the
+/// order defaults are evaluated and emitted in; a hash map made it vary per run).
+type GraphFields = HashMap<String, Vec<(String, Option<echo_hir::HirExpr>)>>;
 
 /// `struct` → field → monomorphic named-struct type (from lit inits / defaults).
 type GraphFieldTypes = HashMap<String, HashMap<String, String>>;
@@ -587,8 +603,9 @@ fn build_graph_fields(modules: &[ModuleLowerInput]) -> GraphFields {
             let slot = out.entry(struct_name.clone()).or_default();
             for f in fields {
                 // First declaration wins (same as methods).
-                slot.entry(f.name.clone())
-                    .or_insert_with(|| f.default.clone());
+                if !slot.iter().any(|(n, _)| *n == f.name) {
+                    slot.push((f.name.clone(), f.default.clone()));
+                }
             }
         }
     }
@@ -841,13 +858,16 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
             let body = lower_block(
                 &f.body,
                 ret,
-                &m.path,
-                &m.imports,
-                &fn_shapes,
-                &const_env,
-                &graph_methods,
-                &graph_fields,
-                &graph_field_types,
+                &Lower {
+                    module_path: &m.path,
+                    imports: &m.imports,
+                    fn_shapes: &fn_shapes,
+                    const_env: &const_env,
+                    methods: &graph_methods,
+                    fields: &graph_fields,
+                    field_types: &graph_field_types,
+                    types: &m.types,
+                },
                 &mut type_env,
                 &mut diagnostics,
             );
@@ -891,13 +911,16 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     } else if let Some(e) = init {
                         match lower_expr(
                             e,
-                            &m.path,
-                            &m.imports,
-                            &fn_shapes,
-                            &const_env,
-                            &graph_methods,
-                            &graph_fields,
-                            &graph_field_types,
+                            &Lower {
+                                module_path: &m.path,
+                                imports: &m.imports,
+                                fn_shapes: &fn_shapes,
+                                const_env: &const_env,
+                                methods: &graph_methods,
+                                fields: &graph_fields,
+                                field_types: &graph_field_types,
+                                types: &m.types,
+                            },
                             &mut type_env,
                             &mut diagnostics,
                         ) {
@@ -911,13 +934,16 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     match init {
                         Some(e) => match lower_expr(
                             e,
-                            &m.path,
-                            &m.imports,
-                            &fn_shapes,
-                            &const_env,
-                            &graph_methods,
-                            &graph_fields,
-                            &graph_field_types,
+                            &Lower {
+                                module_path: &m.path,
+                                imports: &m.imports,
+                                fn_shapes: &fn_shapes,
+                                const_env: &const_env,
+                                methods: &graph_methods,
+                                fields: &graph_fields,
+                                field_types: &graph_field_types,
+                                types: &m.types,
+                            },
                             &mut type_env,
                             &mut diagnostics,
                         ) {
@@ -963,13 +989,16 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 let body = lower_block(
                     &top,
                     MirRetShape::Plain,
-                    &m.path,
-                    &m.imports,
-                    &fn_shapes,
-                    &const_env,
-                    &graph_methods,
-                    &graph_fields,
-                    &graph_field_types,
+                    &Lower {
+                        module_path: &m.path,
+                        imports: &m.imports,
+                        fn_shapes: &fn_shapes,
+                        const_env: &const_env,
+                        methods: &graph_methods,
+                        fields: &graph_fields,
+                        field_types: &graph_field_types,
+                        types: &m.types,
+                    },
                     &mut type_env,
                     &mut diagnostics,
                 );
@@ -1796,8 +1825,8 @@ fn struct_type_of_expr(
             // Field default initializer (when present and monomorphic struct).
             let def = fields
                 .get(&st)
-                .and_then(|m| m.get(field))
-                .and_then(|d| d.as_ref());
+                .and_then(|m| m.iter().find(|(n, _)| n == field))
+                .and_then(|(_, d)| d.as_ref());
             if let Some(d) = def {
                 if let Some(ty) = struct_type_of_expr(d, methods, fields, field_types, type_env) {
                     return Some(ty);
@@ -1862,7 +1891,12 @@ fn field_width_from_default(
     type_env: &HashMap<String, String>,
 ) -> Option<Width> {
     let st = struct_type_of_expr(base, methods, fields, field_types, type_env)?;
-    let def = fields.get(&st)?.get(field)?.as_ref()?;
+    let def = fields
+        .get(&st)?
+        .iter()
+        .find(|(n, _)| n == field)?
+        .1
+        .as_ref()?;
     hir_expr_scalar_width(def)
 }
 
@@ -1963,16 +1997,21 @@ fn propagate_struct_type(
 fn lower_block(
     stmts: &[HirStmt],
     fn_ret: MirRetShape,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Vec<MirStmt> {
+    #[allow(unused_variables)]
+    let Lower {
+        module_path,
+        imports,
+        fn_shapes,
+        const_env,
+        methods,
+        fields,
+        field_types,
+        types,
+    } = *cx;
     let mut out = Vec::new();
     for s in stmts {
         match s {
@@ -1981,31 +2020,13 @@ fn lower_block(
                     body,
                     bind.as_deref(),
                     fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
+                    cx,
                     type_env,
                     diags,
                 ));
             }
             other => {
-                if let Some(m) = lower_stmt(
-                    other,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                ) {
+                if let Some(m) = lower_stmt(other, fn_ret, cx, type_env, diags) {
                     out.push(m);
                 }
             }
@@ -2020,20 +2041,12 @@ fn desugar_effect_block(
     body: &[HirStmt],
     outer_bind: Option<&str>,
     fn_ret: MirRetShape,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Vec<MirStmt> {
-    desugar_effect_tail(
-        body,
-        outer_bind,
-        fn_ret,
+    #[allow(unused_variables)]
+    let Lower {
         module_path,
         imports,
         fn_shapes,
@@ -2041,27 +2054,31 @@ fn desugar_effect_block(
         methods,
         fields,
         field_types,
-        type_env,
-        diags,
-        0,
-    )
+        types,
+    } = *cx;
+    desugar_effect_tail(body, outer_bind, fn_ret, cx, type_env, diags, 0)
 }
 
 fn desugar_effect_tail(
     body: &[HirStmt],
     outer_bind: Option<&str>,
     fn_ret: MirRetShape,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
     depth: u32,
 ) -> Vec<MirStmt> {
+    #[allow(unused_variables)]
+    let Lower {
+        module_path,
+        imports,
+        fn_shapes,
+        const_env,
+        methods,
+        fields,
+        field_types,
+        types,
+    } = *cx;
     if body.is_empty() {
         return Vec::new();
     }
@@ -2076,38 +2093,14 @@ fn desugar_effect_tail(
     {
         if let Some(shape) = hir_expr_call_shape(init, module_path, imports, fn_shapes) {
             if matches!(shape, MirRetShape::Result | MirRetShape::Option) {
-                let scrut = lower_expr(
-                    init,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                );
+                let scrut = lower_expr(init, cx, type_env, diags);
                 let Some(scrut) = scrut else {
                     return Vec::new();
                 };
                 // Force tagged call if needed — lower_expr may use plain call.
                 // MatchTagged expects i128 scrutinee for result/option.
-                let rest_mir = desugar_effect_tail(
-                    rest,
-                    outer_bind,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                    depth + 1,
-                );
+                let rest_mir =
+                    desugar_effect_tail(rest, outer_bind, fn_ret, cx, type_env, diags, depth + 1);
                 let err_tmp = format!("__eff_err_{depth}");
                 let mut err_body = Vec::new();
                 if let Some(ob) = outer_bind {
@@ -2132,18 +2125,7 @@ fn desugar_effect_tail(
 
     // `^ expr` inside effect block = success of block (not outer function return).
     if let HirStmt::Return { value: Some(v), .. } = head {
-        let val = lower_expr(
-            v,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        );
+        let val = lower_expr(v, cx, type_env, diags);
         let Some(val) = val else {
             return Vec::new();
         };
@@ -2166,18 +2148,7 @@ fn desugar_effect_tail(
     }
     if let HirStmt::ErrorReturn { value, .. } = head {
         // explicit `! e` inside effect → treat as short-circuit err
-        let val = lower_expr(
-            value,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        );
+        let val = lower_expr(value, cx, type_env, diags);
         let Some(val) = val else {
             return Vec::new();
         };
@@ -2194,35 +2165,11 @@ fn desugar_effect_tail(
 
     // Ordinary statement, then continue.
     let mut out = Vec::new();
-    if let Some(m) = lower_stmt(
-        head,
-        fn_ret,
-        module_path,
-        imports,
-        fn_shapes,
-        const_env,
-        methods,
-        fields,
-        field_types,
-        type_env,
-        diags,
-    ) {
+    if let Some(m) = lower_stmt(head, fn_ret, cx, type_env, diags) {
         out.push(m);
     }
     out.extend(desugar_effect_tail(
-        rest,
-        outer_bind,
-        fn_ret,
-        module_path,
-        imports,
-        fn_shapes,
-        const_env,
-        methods,
-        fields,
-        field_types,
-        type_env,
-        diags,
-        depth,
+        rest, outer_bind, fn_ret, cx, type_env, diags, depth,
     ));
     out
 }
@@ -2315,16 +2262,21 @@ fn hir_expr_call_shape(
 fn lower_stmt(
     s: &HirStmt,
     fn_ret: MirRetShape,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirStmt> {
+    #[allow(unused_variables)]
+    let Lower {
+        module_path,
+        imports,
+        fn_shapes,
+        const_env,
+        methods,
+        fields,
+        field_types,
+        types,
+    } = *cx;
     match s {
         HirStmt::Bind {
             leader: _,
@@ -2333,18 +2285,7 @@ fn lower_stmt(
             span,
         } => {
             let value = match init {
-                Some(e) => lower_expr(
-                    e,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?,
+                Some(e) => lower_expr(e, cx, type_env, diags)?,
                 None => MirExpr::ConstI64(0),
             };
             // Propagate analysis-known named struct types through locals (handles are by-ref).
@@ -2360,18 +2301,7 @@ fn lower_stmt(
         }
         HirStmt::Assign { name, value, span } => {
             let hir_value = value;
-            let value = lower_expr(
-                hir_value,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?;
+            let value = lower_expr(hir_value, cx, type_env, diags)?;
             propagate_struct_type(name, hir_value, methods, fields, field_types, type_env);
             Some(MirStmt::Set {
                 name: name.clone(),
@@ -2382,74 +2312,19 @@ fn lower_stmt(
         HirStmt::FieldAssign {
             base, field, value, ..
         } => Some(MirStmt::FieldSet {
-            base: lower_expr(
-                base,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?,
+            base: lower_expr(base, cx, type_env, diags)?,
             field: field.clone(),
-            value: lower_expr(
-                value,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?,
+            value: lower_expr(value, cx, type_env, diags)?,
         }),
         HirStmt::IndexAssign {
             base, index, value, ..
         } => {
-            let base = lower_expr(
-                base,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?;
-            let value = lower_expr(
-                value,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?;
+            let base = lower_expr(base, cx, type_env, diags)?;
+            let value = lower_expr(value, cx, type_env, diags)?;
             if let Some(index) = index {
                 Some(MirStmt::IndexSet {
                     base,
-                    index: lower_expr(
-                        index,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?,
+                    index: lower_expr(index, cx, type_env, diags)?,
                     value,
                 })
             } else {
@@ -2459,99 +2334,33 @@ fn lower_stmt(
         HirStmt::Return { value: v, span } => match (fn_ret, v) {
             (MirRetShape::Option, None) => Some(MirStmt::ReturnNone),
             (MirRetShape::Result | MirRetShape::Option, Some(e)) => Some(MirStmt::ReturnOk(
-                lower_expr(
-                    e,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?,
+                lower_expr(e, cx, type_env, diags)?,
                 Some(*span),
             )),
             (MirRetShape::Plain, Some(e)) => Some(MirStmt::ReturnOk(
-                lower_expr(
-                    e,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?,
+                lower_expr(e, cx, type_env, diags)?,
                 Some(*span),
             )),
             (MirRetShape::Plain, None) | (MirRetShape::Result, None) => {
                 Some(MirStmt::ReturnOk(MirExpr::ConstI64(0), Some(*span)))
             }
         },
-        HirStmt::ErrorReturn { value: e, .. } => Some(MirStmt::ReturnErr(lower_expr(
-            e,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        )?)),
+        HirStmt::ErrorReturn { value: e, .. } => {
+            Some(MirStmt::ReturnErr(lower_expr(e, cx, type_env, diags)?))
+        }
         HirStmt::If {
             arms, else_body, ..
         } => {
             let mut mir_arms = Vec::new();
             for (c, body) in arms {
                 mir_arms.push((
-                    lower_expr(
-                        c,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?,
-                    lower_block(
-                        body,
-                        fn_ret,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    ),
+                    lower_expr(c, cx, type_env, diags)?,
+                    lower_block(body, fn_ret, cx, type_env, diags),
                 ));
             }
-            let else_body = else_body.as_ref().map(|b| {
-                lower_block(
-                    b,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )
-            });
+            let else_body = else_body
+                .as_ref()
+                .map(|b| lower_block(b, fn_ret, cx, type_env, diags));
             Some(MirStmt::If {
                 arms: mir_arms,
                 else_body,
@@ -2559,20 +2368,7 @@ fn lower_stmt(
         }
         HirStmt::Match {
             scrutinee, arms, ..
-        } => lower_match(
-            scrutinee,
-            arms,
-            fn_ret,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        ),
+        } => lower_match(scrutinee, arms, fn_ret, cx, type_env, diags),
         HirStmt::Loop { kind, body, .. } => {
             // For-in: bind item to list element struct type when known.
             if let HirLoopKind::For { item, iter } = kind {
@@ -2597,50 +2393,16 @@ fn lower_stmt(
                     }
                 }
             }
-            let body = lower_block(
-                body,
-                fn_ret,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            );
+            let body = lower_block(body, fn_ret, cx, type_env, diags);
             match kind {
                 HirLoopKind::Infinite => Some(MirStmt::Loop { cond: None, body }),
                 HirLoopKind::While(c) => Some(MirStmt::Loop {
-                    cond: Some(lower_expr(
-                        c,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?),
+                    cond: Some(lower_expr(c, cx, type_env, diags)?),
                     body,
                 }),
                 HirLoopKind::For { item, iter } => Some(MirStmt::ForIn {
                     item: item.clone(),
-                    iter: lower_expr(
-                        iter,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?,
+                    iter: lower_expr(iter, cx, type_env, diags)?,
                     body,
                 }),
             }
@@ -2662,20 +2424,7 @@ fn lower_stmt(
         } => {
             let mir_args: Vec<MirExpr> = args
                 .iter()
-                .filter_map(|a| {
-                    lower_expr(
-                        a,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )
-                })
+                .filter_map(|a| lower_expr(a, cx, type_env, diags))
                 .collect();
             if mir_args.len() != args.len() {
                 return None;
@@ -2711,34 +2460,12 @@ fn lower_stmt(
         } => Some(MirStmt::TaskJoin {
             module_path: module_path.to_path_buf(),
             body_symbol: body_symbol.clone(),
-            handle: handle.as_ref().and_then(|h| {
-                lower_expr(
-                    h,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )
-            }),
+            handle: handle
+                .as_ref()
+                .and_then(|h| lower_expr(h, cx, type_env, diags)),
             bind: bind.clone(),
         }),
-        HirStmt::Expr(e) => Some(MirStmt::Eval(lower_expr(
-            e,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        )?)),
+        HirStmt::Expr(e) => Some(MirStmt::Eval(lower_expr(e, cx, type_env, diags)?)),
         HirStmt::EffectBlock { .. } => {
             // Expanded in `lower_block` via `desugar_effect_block`.
             None
@@ -2761,16 +2488,21 @@ fn lower_match(
     scrutinee: &HirExpr,
     arms: &[HirMatchArm],
     fn_ret: MirRetShape,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirStmt> {
+    #[allow(unused_variables)]
+    let Lower {
+        module_path,
+        imports,
+        fn_shapes,
+        const_env,
+        methods,
+        fields,
+        field_types,
+        types,
+    } = *cx;
     let has_values = arms.iter().any(|a| matches!(a, HirMatchArm::Values { .. }));
     let has_type = arms.iter().any(|a| matches!(a, HirMatchArm::Type { .. }));
     let has_result_option = arms
@@ -2795,20 +2527,7 @@ fn lower_match(
                 .iter()
                 .any(|a| matches!(a, HirMatchArm::Default { .. })))
     {
-        return lower_value_match(
-            scrutinee,
-            arms,
-            fn_ret,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        );
+        return lower_value_match(scrutinee, arms, fn_ret, cx, type_env, diags);
     }
 
     let mut ok_name = None;
@@ -2829,54 +2548,18 @@ fn lower_match(
                 if let Some(st) = &ok_payload_struct {
                     type_env.insert(name.clone(), st.clone());
                 }
-                ok_body = lower_block(
-                    body,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                );
+                ok_body = lower_block(body, fn_ret, cx, type_env, diags);
                 type_env.remove(name);
             }
             HirMatchArm::Err { name, body } => {
                 has_tagged = true;
                 err_name = Some(name.clone());
-                err_body = lower_block(
-                    body,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                );
+                err_body = lower_block(body, fn_ret, cx, type_env, diags);
             }
             HirMatchArm::Default { body } => {
                 has_tagged = true;
                 err_name = None;
-                err_body = lower_block(
-                    body,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                );
+                err_body = lower_block(body, fn_ret, cx, type_env, diags);
             }
             HirMatchArm::Values { .. } | HirMatchArm::Type { .. } => {
                 unreachable!("handled above")
@@ -2893,18 +2576,7 @@ fn lower_match(
     }
 
     Some(MirStmt::MatchTagged {
-        scrutinee: lower_expr(
-            scrutinee,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        )?,
+        scrutinee: lower_expr(scrutinee, cx, type_env, diags)?,
         ok_name,
         ok_body,
         err_name,
@@ -2917,18 +2589,12 @@ fn lower_value_match(
     scrutinee: &HirExpr,
     arms: &[HirMatchArm],
     fn_ret: MirRetShape,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirStmt> {
-    let scrut = lower_expr(
-        scrutinee,
+    #[allow(unused_variables)]
+    let Lower {
         module_path,
         imports,
         fn_shapes,
@@ -2936,9 +2602,9 @@ fn lower_value_match(
         methods,
         fields,
         field_types,
-        type_env,
-        diags,
-    )?;
+        types,
+    } = *cx;
+    let scrut = lower_expr(scrutinee, cx, type_env, diags)?;
     let mut if_arms: Vec<(MirExpr, Vec<MirStmt>)> = Vec::new();
     let mut else_body: Option<Vec<MirStmt>> = None;
 
@@ -2956,30 +2622,8 @@ fn lower_value_match(
                 for pat in pats {
                     // Syntactic `lo..hi` in an arm: membership (inclusive).
                     if let HirExprKind::Range { start, end } = &pat.kind {
-                        let lo = lower_expr(
-                            start,
-                            module_path,
-                            imports,
-                            fn_shapes,
-                            const_env,
-                            methods,
-                            fields,
-                            field_types,
-                            type_env,
-                            diags,
-                        )?;
-                        let hi = lower_expr(
-                            end,
-                            module_path,
-                            imports,
-                            fn_shapes,
-                            const_env,
-                            methods,
-                            fields,
-                            field_types,
-                            type_env,
-                            diags,
-                        )?;
+                        let lo = lower_expr(start, cx, type_env, diags)?;
+                        let hi = lower_expr(end, cx, type_env, diags)?;
                         let ge = MirExpr::Binary {
                             op: BinaryOp::GtEq,
                             left: Box::new(scrut.clone()),
@@ -2997,18 +2641,7 @@ fn lower_value_match(
                         });
                         continue;
                     }
-                    let pat_e = lower_expr(
-                        pat,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?;
+                    let pat_e = lower_expr(pat, cx, type_env, diags)?;
                     eqs.push(MirExpr::Binary {
                         op: BinaryOp::Eq,
                         left: Box::new(scrut.clone()),
@@ -3023,19 +2656,7 @@ fn lower_value_match(
                         right: Box::new(eq),
                     };
                 }
-                let body = lower_block(
-                    body,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                );
+                let body = lower_block(body, fn_ret, cx, type_env, diags);
                 if_arms.push((cond, body));
             }
             HirMatchArm::Type { name, body } => {
@@ -3052,19 +2673,7 @@ fn lower_value_match(
                     let prev = type_env.insert(n.clone(), name.clone());
                     Some((n.clone(), prev))
                 });
-                let body = lower_block(
-                    body,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                );
+                let body = lower_block(body, fn_ret, cx, type_env, diags);
                 if let Some((n, prev)) = saved {
                     match prev {
                         Some(p) => {
@@ -3078,19 +2687,7 @@ fn lower_value_match(
                 if_arms.push((cond, body));
             }
             HirMatchArm::Default { body } => {
-                else_body = Some(lower_block(
-                    body,
-                    fn_ret,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                ));
+                else_body = Some(lower_block(body, fn_ret, cx, type_env, diags));
             }
             HirMatchArm::Ok { .. } | HirMatchArm::Err { .. } => {
                 diags.push(
@@ -3256,16 +2853,21 @@ fn width_to_mir_repr(w: echo_ast::Width) -> MirRepr {
 
 fn lower_expr(
     e: &HirExpr,
-    module_path: &Path,
-    imports: &HashMap<String, PathBuf>,
-    fn_shapes: &HashMap<(PathBuf, String), MirRetShape>,
-    const_env: &HashMap<String, ConstValue>,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
+    cx: &Lower<'_>,
     type_env: &mut HashMap<String, String>,
     diags: &mut Diagnostics,
 ) -> Option<MirExpr> {
+    #[allow(unused_variables)]
+    let Lower {
+        module_path,
+        imports,
+        fn_shapes,
+        const_env,
+        methods,
+        fields,
+        field_types,
+        types,
+    } = *cx;
     match &e.kind {
         HirExprKind::Name(n) => {
             if let Some(v) = const_env.get(n) {
@@ -3275,18 +2877,7 @@ fn lower_expr(
         }
         HirExprKind::Int { value, width } => lower_int_const(*value, *width, e.span, diags),
         HirExprKind::WidthCast { width, expr } => {
-            let inner = lower_expr(
-                expr,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?;
+            let inner = lower_expr(expr, cx, type_env, diags)?;
             Some(MirExpr::Cast {
                 to: *width,
                 expr: Box::new(inner),
@@ -3340,45 +2931,12 @@ fn lower_expr(
         },
         HirExprKind::Unary { op, expr } => Some(MirExpr::Unary {
             op: *op,
-            expr: Box::new(lower_expr(
-                expr,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
+            expr: Box::new(lower_expr(expr, cx, type_env, diags)?),
         }),
         HirExprKind::Binary { op, left, right } => Some(MirExpr::Binary {
             op: *op,
-            left: Box::new(lower_expr(
-                left,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
-            right: Box::new(lower_expr(
-                right,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
+            left: Box::new(lower_expr(left, cx, type_env, diags)?),
+            right: Box::new(lower_expr(right, cx, type_env, diags)?),
         }),
         HirExprKind::Call { symbol, args } => {
             let ret = fn_shapes
@@ -3387,18 +2945,7 @@ fn lower_expr(
                 .unwrap_or(MirRetShape::Plain);
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(
-                    arg,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?);
+                a.push(lower_expr(arg, cx, type_env, diags)?);
             }
             Some(MirExpr::Call {
                 target: CallTarget::Function {
@@ -3410,32 +2957,10 @@ fn lower_expr(
             })
         }
         HirExprKind::CallValue { callee, args } => {
-            let c = lower_expr(
-                callee,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?;
+            let c = lower_expr(callee, cx, type_env, diags)?;
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(
-                    arg,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?);
+                a.push(lower_expr(arg, cx, type_env, diags)?);
             }
             // First-class values use plain i64 ABI for this slice.
             Some(MirExpr::Call {
@@ -3451,30 +2976,8 @@ fn lower_expr(
             symbol: symbol.clone(),
         }),
         HirExprKind::Range { start, end } => Some(MirExpr::Range {
-            start: Box::new(lower_expr(
-                start,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
-            end: Box::new(lower_expr(
-                end,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
+            start: Box::new(lower_expr(start, cx, type_env, diags)?),
+            end: Box::new(lower_expr(end, cx, type_env, diags)?),
         }),
         HirExprKind::ModuleCall { module, name, args } => {
             let Some(target_path) = imports.get(module) else {
@@ -3489,18 +2992,7 @@ fn lower_expr(
             };
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(
-                    arg,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?);
+                a.push(lower_expr(arg, cx, type_env, diags)?);
             }
             if is_runtime_module_path(target_path) {
                 if runtime_native_symbol(name).is_none() {
@@ -3550,32 +3042,10 @@ fn lower_expr(
                     .get(&(target.module.clone(), target.mangled.clone()))
                     .copied()
                     .unwrap_or(MirRetShape::Plain);
-                let recv_v = lower_expr(
-                    receiver,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?;
+                let recv_v = lower_expr(receiver, cx, type_env, diags)?;
                 let mut a = vec![recv_v];
                 for arg in args {
-                    a.push(lower_expr(
-                        arg,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?);
+                    a.push(lower_expr(arg, cx, type_env, diags)?);
                 }
                 return Some(MirExpr::Call {
                     target: CallTarget::Function {
@@ -3592,7 +3062,9 @@ fn lower_expr(
             // through a missing field.
             if let Some(st) = &struct_name {
                 let known = fields.contains_key(st) || methods.contains_key(st);
-                let has_field = fields.get(st).is_some_and(|f| f.contains_key(method));
+                let has_field = fields
+                    .get(st)
+                    .is_some_and(|f| f.iter().any(|(n, _)| n == method));
                 if known && !has_field {
                     diags.push(
                         Diagnostic::error(format!(
@@ -3605,36 +3077,14 @@ fn lower_expr(
                 }
             }
             // Field function value: `b.f(args)` → call through `b.f`.
-            let base = lower_expr(
-                receiver,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?;
+            let base = lower_expr(receiver, cx, type_env, diags)?;
             let callee = MirExpr::FieldGet {
                 base: Box::new(base),
                 field: method.clone(),
             };
             let mut a = Vec::new();
             for arg in args {
-                a.push(lower_expr(
-                    arg,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?);
+                a.push(lower_expr(arg, cx, type_env, diags)?);
             }
             Some(MirExpr::Call {
                 target: CallTarget::Indirect {
@@ -3686,18 +3136,7 @@ fn lower_expr(
         }
         HirExprKind::Field { base, field } => {
             let get = MirExpr::FieldGet {
-                base: Box::new(lower_expr(
-                    base,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?),
+                base: Box::new(lower_expr(base, cx, type_env, diags)?),
                 field: field.clone(),
             };
             // Scalar width from shape default (`~ v = <ui64> 0`) so loads enter
@@ -3721,21 +3160,7 @@ fn lower_expr(
             let mut provided = std::collections::HashSet::new();
             for (k, v) in lit_fields {
                 provided.insert(k.clone());
-                out.push((
-                    k.clone(),
-                    lower_expr(
-                        v,
-                        module_path,
-                        imports,
-                        fn_shapes,
-                        const_env,
-                        methods,
-                        fields,
-                        field_types,
-                        type_env,
-                        diags,
-                    )?,
-                ));
+                out.push((k.clone(), lower_expr(v, cx, type_env, diags)?));
             }
             if !name.is_empty() {
                 if let Some(shape) = fields.get(name) {
@@ -3746,21 +3171,7 @@ fn lower_expr(
                         let Some(def) = default else {
                             continue;
                         };
-                        out.push((
-                            fname.clone(),
-                            lower_expr(
-                                def,
-                                module_path,
-                                imports,
-                                fn_shapes,
-                                const_env,
-                                methods,
-                                fields,
-                                field_types,
-                                type_env,
-                                diags,
-                            )?,
-                        ));
+                        out.push((fname.clone(), lower_expr(def, cx, type_env, diags)?));
                     }
                 }
             }
@@ -3769,61 +3180,17 @@ fn lower_expr(
                 fields: out,
             })
         }
-        HirExprKind::Group(inner) => lower_expr(
-            inner,
-            module_path,
-            imports,
-            fn_shapes,
-            const_env,
-            methods,
-            fields,
-            field_types,
-            type_env,
-            diags,
-        ),
+        HirExprKind::Group(inner) => lower_expr(inner, cx, type_env, diags),
         HirExprKind::List(items) => {
             let mut elems = Vec::new();
             for it in items {
-                elems.push(lower_expr(
-                    it,
-                    module_path,
-                    imports,
-                    fn_shapes,
-                    const_env,
-                    methods,
-                    fields,
-                    field_types,
-                    type_env,
-                    diags,
-                )?);
+                elems.push(lower_expr(it, cx, type_env, diags)?);
             }
             Some(MirExpr::ListLit(elems))
         }
         HirExprKind::Index { base, index } => Some(MirExpr::Index {
-            base: Box::new(lower_expr(
-                base,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
-            index: Box::new(lower_expr(
-                index,
-                module_path,
-                imports,
-                fn_shapes,
-                const_env,
-                methods,
-                fields,
-                field_types,
-                type_env,
-                diags,
-            )?),
+            base: Box::new(lower_expr(base, cx, type_env, diags)?),
+            index: Box::new(lower_expr(index, cx, type_env, diags)?),
         }),
         HirExprKind::Unsupported { message } => {
             diags.push(
