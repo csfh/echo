@@ -114,6 +114,25 @@ impl Type {
         }
     }
 
+    /// The width of a scalar type (inverse of [`Type::from_width`]).
+    #[must_use]
+    pub fn width(&self) -> Option<echo_ast::Width> {
+        use echo_ast::Width;
+        Some(match self {
+            Type::Int8 => Width::I8,
+            Type::Int16 => Width::I16,
+            Type::Int32 => Width::I32,
+            Type::Int => Width::I64,
+            Type::UInt8 => Width::Ui8,
+            Type::UInt16 => Width::Ui16,
+            Type::UInt32 => Width::Ui32,
+            Type::UInt64 => Width::Ui64,
+            Type::Float32 => Width::F32,
+            Type::Float => Width::F64,
+            _ => return None,
+        })
+    }
+
     /// Integers and floats — legal sources/targets of `<width> expr`.
     #[must_use]
     pub fn is_numeric(&self) -> bool {
@@ -303,5 +322,19 @@ impl Subst {
             Type::Union(xs) => Type::union_of(xs.iter().map(|x| self.apply(x))),
             other => other.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn width_inverts_from_width() {
+        use echo_ast::Width::*;
+        for w in [I8, I16, I32, I64, Ui8, Ui16, Ui32, Ui64, F32, F64] {
+            assert_eq!(Type::from_width(w).width(), Some(w));
+        }
+        assert_eq!(Type::String.width(), None);
     }
 }

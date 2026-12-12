@@ -29,7 +29,7 @@ pub use value_class::ValueClass;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use echo_ast::{BinaryOp, StringKind, UnaryOp, Width};
+use echo_ast::{BinaryOp, StringKind, UnaryOp};
 use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_hir::{
     HirBody, HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirModule, HirStmt, RECV_PARAM,
@@ -1875,40 +1875,6 @@ fn struct_type_of_expr(
     }
 }
 
-/// Width of a shape field when its default is a width-tagged scalar.
-fn hir_expr_scalar_width(e: &HirExpr) -> Option<Width> {
-    match &e.kind {
-        HirExprKind::Int { width: Some(w), .. } => Some(*w),
-        HirExprKind::WidthCast { width, .. } => Some(*width),
-        HirExprKind::Group(inner) => hir_expr_scalar_width(inner),
-        // Untagged int default is i64 — still a definite field width.
-        HirExprKind::Int { width: None, .. } => Some(Width::I64),
-        HirExprKind::Float { width: Some(w), .. } => Some(*w),
-        HirExprKind::Float { width: None, .. } => Some(Width::F64),
-        HirExprKind::Bool(_) => None,
-        _ => None,
-    }
-}
-
-/// Look up field scalar width from the receiver's monomorphic struct + default.
-fn field_width_from_default(
-    base: &HirExpr,
-    field: &str,
-    methods: &GraphMethods,
-    fields: &GraphFields,
-    field_types: &GraphFieldTypes,
-    type_env: &HashMap<String, String>,
-) -> Option<Width> {
-    let st = struct_type_of_expr(base, methods, fields, field_types, type_env)?;
-    let def = fields
-        .get(&st)?
-        .iter()
-        .find(|(n, _)| n == field)?
-        .1
-        .as_ref()?;
-    hir_expr_scalar_width(def)
-}
-
 /// Seed free-function return-struct facts for method typing after calls.
 fn seed_fn_return_struct_types(
     type_env: &mut HashMap<String, String>,
@@ -3249,11 +3215,9 @@ fn lower_expr_untyped(
                 base: Box::new(lower_expr(base, cx, type_env, diags)?),
                 field: field.clone(),
             };
-            // Scalar width from shape default (`~ v = <ui64> 0`) so loads enter
-            // native width without user re-tags (docs/semantics.md field width).
-            if let Some(w) =
-                field_width_from_default(base, field, methods, fields, field_types, type_env)
-            {
+            // A load enters the field's checked width (`~ v = <ui64> 0` is a
+            // ui64 field) without user re-tags (docs/semantics.md field width).
+            if let Some(w) = cx.types.of(e.span).and_then(Type::width) {
                 Some(MirExpr::Cast {
                     to: w,
                     expr: Box::new(get),
