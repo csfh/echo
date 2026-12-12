@@ -551,6 +551,7 @@ dependencies = [
  "echo_ast",
  "echo_diagnostics",
  "echo_hir",
+ "echo_parser",
  "echo_semantics",
  "echo_source",
  "echo_std",

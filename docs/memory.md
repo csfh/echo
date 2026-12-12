@@ -111,8 +111,8 @@ scope-based.
 ## Pipeline (slice 2)
 
 ```text
-structured MIR
-  → inject_lifetime   # precise promote/demote + leave-scope exits
+structured MIR + checker types (TypeTable)
+  → inject_lifetime   # outward promote + leave-scope exits
   → CFG → SSA → …
 codegen
   → echo_runtime_scope_*   # registries; immediate free on exit
@@ -156,7 +156,7 @@ Full signatures: [`runtime-abi.md`](runtime-abi.md) § Memory reclamation.
 | **Slice 2 (landed)** | Precise promote targets; demotion helpers; owning_scope facts; **immediate physical free** |
 | **Graph promote (landed)** | Runtime region evacuation + header epoch; nest/cycle/shared unit tests; e26 `run/lifetime/010`–`012` |
 | **Physical free today** | **Immediate** on `scope_exit` / `scope_release`; `enqueue_release` + `drain_deferred` for short-batch points |
-| **Still open** | Richer illegal-escape diagnostics; name-keyed demote (disabled under immediate free); industrial region types (SOTA G9) |
+| **Still open** | Richer illegal-escape diagnostics; industrial region types (SOTA G9). Demotion was removed: name-keyed inward moves are unsound under immediate free |
 | **Gap framing** | Incomplete reclaim is a **gap** for unfinished edges only — not a competing GC design |
 
 Product model remains **scope-owned dispose** — still **not** tracing GC.
@@ -168,15 +168,6 @@ Product model remains **scope-owned dispose** — still **not** tracing GC.
 | **2a–2f** | Slice 2: inject promote targets, leave-scope exits, owning_scope facts, demote helpers, immediate free, e26 001–009 |
 | **Graph promote** | Runtime queue+epoch; `scope_promote` = graph; crate tests nest/cycle/shared/**deterministic twice**; e26 010–012; docs + www Memory |
 
-### Pipeline (slice 2)
-
-```text
-structured MIR
-  → inject_lifetime   # precise promote/demote + leave-scope exits
-  → CFG → SSA → …
-codegen
-  → echo_runtime_scope_*   # registries; immediate free on exit
-```
 
 ## Features that allocate
 

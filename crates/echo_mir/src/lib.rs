@@ -9,6 +9,7 @@ mod cfg;
 mod escape;
 mod lifetime;
 mod repr;
+mod scalars;
 mod simplify;
 mod ssa;
 mod value_class;
@@ -20,6 +21,7 @@ pub use cfg::{
 pub use escape::{EscapeClass, analyze_escapes};
 pub use lifetime::{ROOT_SCOPE, expr_is_fresh_alloc, expr_is_managed, inject_lifetime};
 pub use repr::{MirRepr, analyze_reprs};
+pub use scalars::BodyTypes;
 pub use simplify::simplify_local;
 pub use ssa::construct_ssa;
 pub use value_class::ValueClass;
@@ -850,7 +852,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 &mut diagnostics,
             );
             // ADR 0016: scope enter/exit/register/promote (conservative slice 1).
-            let body = inject_lifetime(body);
+            let body = inject_lifetime(body, &BodyTypes::of_body(&f.body, &m.types));
             // Plain methods: fall-off returns the receiver (locked).
             let fallthrough =
                 if f.receiver_struct.is_some() && matches!(f.return_shape, ReturnShape::Plain) {
@@ -972,7 +974,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     &mut diagnostics,
                 );
                 if !body.is_empty() {
-                    let body = inject_lifetime(body);
+                    let body = inject_lifetime(body, &BodyTypes::of_body(&top, &m.types));
                     let (cfg, reprs, escapes) =
                         finish_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
                     let debug_vars = debug_vars_from_semantic(&[], &body, &m.semantic);

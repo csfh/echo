@@ -6279,14 +6279,17 @@ mod native_repr_tests {
         let off = src.find('^').expect("^") as u32;
         let span = Span::new(SourceId::from_u32(0), BytePos(off), BytePos(off + 3));
         let params: Vec<String> = vec![];
-        let stmts = inject_lifetime(vec![
-            MirStmt::Set {
-                name: "b".into(),
-                value: MirExpr::ConstI64(2),
-                span: Some(span),
-            },
-            MirStmt::ReturnOk(MirExpr::Name("b".into()), Some(span)),
-        ]);
+        let stmts = inject_lifetime(
+            vec![
+                MirStmt::Set {
+                    name: "b".into(),
+                    value: MirExpr::ConstI64(2),
+                    span: Some(span),
+                },
+                MirStmt::ReturnOk(MirExpr::Name("b".into()), Some(span)),
+            ],
+            &echo_mir::BodyTypes::default(),
+        );
         let (cfg, reprs, escapes) = finish_mir(&params, &stmts);
         let f = MirFn {
             module_path: path.clone(),

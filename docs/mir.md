@@ -43,7 +43,7 @@ optimization is **LLVM’s** job (`default<On>`).
 | Explicit box/unbox boundaries | LICM |
 | Local simplify (redundant box/unbox, trivial copies) | Induction / loop opts |
 | **Escape analysis** + **`NoEscape` scalar box elision** (runtime ABI) | General DCE and mid-end |
-| **Scope-owned memory** (promote / demote / release on scope-exit edges) — ADR 0016; **graph promote** + immediate free | N/A (language dispose is not LLVM free) |
+| **Scope-owned memory** (promote / release on scope-exit edges) — ADR 0016; **graph promote** + immediate free | N/A (language dispose is not LLVM free) |
 | Language-shaped lowering (list get → runtime, …) | `default<O1>`…`default<O3>` (`default<O2>` + `minsize`/`optsize` for `-Oz`) |
 
 **Do not** re-add MIR passes that only reimplement LLVM (constprop, GVN, LICM,
@@ -85,7 +85,7 @@ structured MIR
 | `ScopeDisown { value }` | Return transfer to the caller's frame (callee-owned part of the graph only) |
 | `ScopeRelease { value }` | Logical release of one value |
 
-**Slice 1:** wrap function root + if/loop/for-in/match arms; register fresh allocs; promote on nested field/list/index/assign escape; exit scopes on return/break/continue edges. **Name-keyed demote is off** under immediate free (UAF on aliases); graph promote is the shipped escape path. Runtime registries: `echo_runtime_scope_*` (ABI v22+).
+Wrap function root + if/loop/for-in/match arms; register fresh allocs; promote on nested field/list/index/assign escape; exit scopes on return/break/continue edges. Names the checker types as int/bool get no ops, and a scope that can own nothing is dropped (see `docs/memory.md`). There is no demotion: inward moves are unsound under immediate free (UAF on aliases). Runtime registries: `echo_runtime_scope_*` (ABI v22+).
 
 ## Scope
 
