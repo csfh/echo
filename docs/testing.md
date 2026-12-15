@@ -186,16 +186,18 @@ vertical lands.
 | Command | What it proves |
 |---------|----------------|
 | `gate changed` | Dirty files → the smallest useful checks (crate layer, echo26, std-test, examples, web, docs, tools) |
-| `gate echo26` | Build `xo` + `e26`, run the Echo 2026 suite. PR hard gate. |
+| `gate echo26` | Build `xo` + `e26`, run the Echo 2026 suite. Part of `gate ci`. |
+| `gate ci` | Local CI before pushing `main`: `gate workspace`, AOT hello smoke, `gate echo26` (`docs/ci.md`). |
 | `gate std-test` | `xo test std` (AOT). Dirty `std/**/*.echo` routes here. |
 | `gate examples` | `xo check` / `xo run` of finite example entries. Dirty `examples/**` routes here. |
 | `gate <crate-layer>` | `cargo test -p echo_*` (`lexer`, `semantics`, `std` = `echo_std` crate, …) |
 | `gate workspace` | rustfmt + `cargo check` + nextest/workspace **Rust** tests |
 | `gate web` | www lint / format / docs+prose+std-ref scripts / build |
 
-PR CI (`docs/ci.md`) runs a subset of `cargo test -p xo` (non-JIT),
+Release CI (`docs/ci.md`) runs a subset of `cargo test -p xo` (non-JIT),
 `xo run examples/misc/hello.echo`, and `gate echo26`. REPL / JIT tests stay
-off in CI while `run_jit_ir` SIGSEGV under those LLVM loads is open.
+off there while `run_jit_ir` SIGSEGV under those LLVM loads is open. Local
+`gate ci` runs the full workspace tests instead.
 
 `e26` execute is AOT (`xo run`). `xo run --jit`, REPL, and wasm playground-run
 share `echo_runtime_*` symbols and use different hosts.

@@ -72,7 +72,8 @@ scripts/gate workspace # broad check
 ### PR checklist
 
 - [ ] Focused tests added or updated where behavior changed
-- [ ] `scripts/gate changed` (or relevant crate / echo26 / std-test / examples gates) pass locally
+- [ ] `scripts/gate ci` passes locally (GitHub runs no checks on pull requests), plus
+      `scripts/gate changed` or the relevant std-test / examples gates
 - [ ] Docs updated when durable facts or user-visible rules changed
 - [ ] No unrelated refactors mixed into the same PR
 

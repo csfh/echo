@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Local CI: run `scripts/gate ci` before any push that updates main.
+# GitHub runs no checks on pushes or pull requests (docs/ci.md).
+#
+# Install once (from repo root):
+#   scripts/install-hooks.sh
+#
+# Skip once when needed:
+#   git push --no-verify
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+zero="0000000000000000000000000000000000000000"
+pushes_main=0
+# stdin: <local ref> <local sha> <remote ref> <remote sha>
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" && "$local_sha" != "$zero" ]]; then
+    pushes_main=1
+  fi
+done
+
+if ((pushes_main == 0)); then
+  exit 0
+fi
+
+echo "pre-push: updating main — running scripts/gate ci"
+if ! scripts/gate ci; then
+  echo >&2
+  echo "pre-push: scripts/gate ci failed; main was not pushed." >&2
+  echo "  Fix it, or skip once with: git push --no-verify" >&2
+  exit 1
+fi
+echo "pre-push: ok"

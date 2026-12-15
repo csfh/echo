@@ -3,21 +3,20 @@
 | | |
 |--|--|
 | **Status** | Active |
-| **Workflows** | [`.github/workflows/pr.yml`](../.github/workflows/pr.yml) (PRs), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (releases), [`.github/workflows/pages-redirect.yml`](../.github/workflows/pages-redirect.yml) (GitHub Pages → xo.run) |
+| **Workflows** | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (releases), [`.github/workflows/pages-redirect.yml`](../.github/workflows/pages-redirect.yml) (GitHub Pages → xo.run) |
+| **Local CI** | `scripts/gate ci` (also run by the `pre-push` hook for `main`) |
 | **Related** | [`development-speed.md`](development-speed.md), [`llvm.md`](llvm.md), [`fixtures.md`](fixtures.md) |
 
 ## Triggers
 
 | Workflow | File | When |
 |----------|------|------|
-| **PR** | [`.github/workflows/pr.yml`](../.github/workflows/pr.yml) | Every **pull request** — Linux only |
 | **CI (release)** | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | GitHub **Release published** only |
 | **Pages redirect** | [`.github/workflows/pages-redirect.yml`](../.github/workflows/pages-redirect.yml) | Push to `main` when the redirect stub changes, or `workflow_dispatch` |
 
 Multi-platform **release** builds do **not** run on push, PR, bare tags, or
-manual dispatch.
-
-Local day-to-day gate remains `scripts/gate echo26` / `cargo test` on the developer machine.
+manual dispatch. Nothing runs on GitHub for pushes or pull requests: the
+language gate runs locally (below).
 
 The public site is [https://xo.run](https://xo.run) (Cloudflare Pages, `www/`).
 GitHub Pages is enabled with a workflow build so the default project host
@@ -25,16 +24,25 @@ redirects there. The workflow publishes only
 [`.github/pages-redirect/`](../.github/pages-redirect/); it does not build
 `www/`.
 
-## PR gate (`pr.yml`)
+## Local CI (`scripts/gate ci`)
 
-On `ubuntu-24.04`, same proof as release `test-linux`:
+The merge gate runs on the developer machine, not on GitHub. Run it before
+pushing `main`:
 
-1. Debug build of `xo` + `e26` + `echo_runtime` (stage staticlib)
-2. Smoke: `cargo test -p xo` non-JIT unit filters
+```bash
+scripts/gate ci
+```
+
+1. `scripts/gate workspace` — rustfmt, `cargo check`, all workspace Rust tests
+   (a superset of release `test-linux`'s `cargo test -p xo` filters)
+2. Debug build of `xo` + `e26` + `echo_runtime` (stage staticlib)
 3. Smoke: `xo run --no-cache examples/misc/hello.echo` (AOT)
-4. **`scripts/gate echo26`** — hard fail if red
+4. **`scripts/gate echo26`**
 
-Check name (for branch protection): `test-linux (smoke + echo26)`.
+The versioned [`.githooks/pre-push`](../.githooks/pre-push) hook runs
+`scripts/gate ci` whenever a push updates `main` (install with
+`scripts/install-hooks.sh`). `main` branch protection blocks force pushes and
+deletion; it requires no pull request and no GitHub status check.
 
 ## Jobs
 
@@ -116,7 +124,7 @@ On Ubuntu only:
 Language correctness is enforced here; macOS/Windows prove the release binary links.
 
 Local `scripts/gate std-test` and `scripts/gate examples` cover `xo test std`
-and finite example programs. The PR workflow does not run those layers yet.
+and finite example programs. `scripts/gate ci` does not run those layers yet.
 
 ## Host / known gaps
 

@@ -17,3 +17,4 @@ git config core.hooksPath .githooks
 
 echo "install-hooks: core.hooksPath=.githooks"
 echo "install-hooks: pre-commit will cargo check --workspace with -Dwarnings on Rust commits."
+echo "install-hooks: pre-push will run scripts/gate ci (local CI) before pushing main."

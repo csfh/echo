@@ -20,7 +20,7 @@ lives under `www/` and is published at [https://xo.run](https://xo.run).
 | [`glossary.md`](glossary.md) | Shared vocabulary |
 | [`development-speed.md`](development-speed.md) | Local tools, gate, edit loop |
 | [`install.md`](install.md) | XDG install / upgrade / uninstall (`scripts/install.sh`) |
-| [`ci.md`](ci.md) | GitHub Actions multi-OS build + Linux echo26 gate |
+| [`ci.md`](ci.md) | Local CI (`scripts/gate ci`) + release-only multi-OS GitHub build |
 | [`roadmap.md`](roadmap.md) | Language coverage map + design/impl status |
 | [`fixtures.md`](fixtures.md) | Echo 2026 suite (`echo26/` / `e26`) conventions |
 | [`testing.md`](testing.md) | How to test: crate / echo26 / examples / `xo test` |

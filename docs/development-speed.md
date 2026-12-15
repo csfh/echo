@@ -48,10 +48,11 @@ scripts/install-hooks.sh
 That sets `core.hooksPath=.githooks`. **`pre-commit`** runs
 `cargo check --workspace` with `-Dwarnings` when the staged set includes
 Rust/Cargo (or the hooks themselves). Pure docs / `std/**/*.echo` /
-`www/` commits skip the check.
+`www/` commits skip the check. **`pre-push`** runs `scripts/gate ci` (local CI,
+[`ci.md`](ci.md)) when a push updates `main`; other branches push unchecked.
 
 - Manual equivalent: `just check-deny`
-- Emergency skip: `git commit --no-verify`
+- Emergency skip: `git commit --no-verify` / `git push --no-verify`
 
 ## Cache / incremental (infra)
 

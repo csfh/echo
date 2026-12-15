@@ -12,6 +12,7 @@ usage() {
 Usage:
   scripts/gate changed [--list|--explain|--take N]
   scripts/gate workspace
+  scripts/gate ci
   scripts/gate <layer>
   scripts/gate tools
   scripts/gate fmt
@@ -21,6 +22,9 @@ Layers (grow with the codebase):
   source diagnostics syntax lexer ast parser semantics hir mir
   codegen codegen-abi runtime std std-test index resolver fingerprint
   cache reflection lsp wasm oci xo e26 echo26 examples pipeline web docs
+
+ci = local CI before pushing main: workspace + AOT hello smoke + echo26
+(docs/ci.md; run by .githooks/pre-push).
 
 Environment:
   GATE_ECHO_COMMANDS=1       Print each command before running it
@@ -354,6 +358,14 @@ run_layer() {
     echo26)
       run_quiet cargo build -q -p xo -p e26 -p echo_runtime
       run_quiet cargo run -q -p e26 -- --binary "$GATE_ROOT/target/debug/xo"
+      ;;
+    ci)
+      # Local CI (docs/ci.md): GitHub runs no checks on pushes or pull requests.
+      run_layer workspace
+      run_quiet cargo build -q -p xo -p e26 -p echo_runtime
+      run_quiet "$GATE_ROOT/scripts/ci/stage-runtime-lib.sh" debug
+      run_xo run --no-cache examples/misc/hello.echo
+      run_layer echo26
       ;;
     workspace)
       run_quiet cargo fmt --all -- --check
