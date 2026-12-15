@@ -57,6 +57,7 @@ structured MIR
   → SSA
   → analyze_reprs
   → simplify_local
+  → own_temporaries (register pure temporaries in borrowed positions)
   → escape::finish_program (whole-program aliases, escape classes, NoEscape box elision)
   → simplify_local
   → LLVM (verify ± default<On>)
@@ -69,6 +70,7 @@ structured MIR
 | `inject_lifetime` | Explicit scope ownership ops before CFG; `ScopePromote` lowers to **graph** promote (ADR 0016) |
 | `analyze_reprs` | Echo native vs boxed form for hyper-optimizable LLVM handoff |
 | `simplify_local` | Cancel redundant box/unbox and trivial copies at representation boundaries |
+| `own_temporaries` | A literal, pure list/struct or float box that is only an argument, operand or condition gets a temp and a `ScopeRegister` in the frame that evaluates it (`docs/memory.md` § Temporaries) |
 | `escape::finish_program` | Combine call and container aliases with runtime ABI facts before scalar box elision |
 
 Floats live in the universal `i64` slot as boxed handles. Lowering reads the

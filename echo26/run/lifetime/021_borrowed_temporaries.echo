@@ -1,0 +1,114 @@
+; A value built where it is only an argument or an operand is owned by the
+; frame that evaluates it and freed when that frame ends. A callee that keeps
+; it (stores it, returns it) still sees it live after the frame is gone.
+/ std/io
+/ std/str
+/ std/list
+/ std/time
+
+% bag {
+    $ items
+}
+
+$ keep = (xs, v) {
+    ~ xs[] = v
+    ^ 0
+}
+
+$ same = (v) {
+    ^ v
+}
+
+$ same_float = (v) {
+    ^ v
+}
+
+$ shelve = (b, v) {
+    ~ b.items[] = v
+    ^ 0
+}
+
+; The task captures the caller's temporary and outlives the caller's frame.
+$ spawn_len = (s) {
+    + t = () [s] {
+        time.sleep_ms(80)
+        ^ str.len(s)
+    }
+    ^ t
+}
+
+$ start = () {
+    ^ spawn_len("captured")
+}
+
+$ churn = () {
+    $ a = str.from_int(777)
+    $ b = [91, 92, 93]
+    ^ b[0]
+}
+
+$ ignore = (v) {
+    ^ 0
+}
+
+$ kept = []
+$ shelf = bag { items: [] }
+~ last = ""
+~ lastf = 0.0
+~ i = 0
+* i < 3 {
+    keep(kept, "k{i}")
+    keep(kept, "lit")
+    shelve(shelf, ["r{i}", "row"])
+    ~ last = same("same{i}")
+    ~ lastf = same_float(1.5)
+    ~ i = i + 1
+}
+io.print(str.from_int(list.len(kept)))
+io.print(kept[0])
+io.print(kept[1])
+io.print(kept[4])
+io.print(shelf.items[2][1])
+io.print(last)
+io.print(str.from_float(lastf + 1.0))
+
+; A literal in a loop condition and a compared literal.
+~ word = "a"
+* str.len(word) < str.len("aaaa") {
+    ~ word = str.cat(word, "a")
+}
+io.print(word)
+? word == "aaaa" {
+    io.print("equal")
+}
+
+$ job = start()
+~ c = 0
+* c < 300 {
+    $ x = churn()
+    ~ c = c + 1
+}
+- n = job
+io.print(str.from_int(n))
+
+; A literal argument the callee hands back, stored into an outer list from a
+; block (and the same with a block-local name): it leaves with the stored value.
+$ rows = []
+? 3 > 1 {
+    ~ rows[] = [same("handed back")]
+    $ local = str.cat("block ", "local")
+    ~ rows[] = [same(local)]
+}
+io.print(rows[0][0])
+io.print(rows[1][0])
+
+; A list built around a value nobody owns (a task's result) is not owned by the
+; block that builds it: the value outlives the block.
++ made = () {
+    ^ str.cat("worker ", "made")
+}
+- got = made
+? 3 > 1 {
+    ignore([got])
+}
+io.print(got)

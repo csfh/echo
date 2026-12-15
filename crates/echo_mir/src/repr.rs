@@ -173,7 +173,7 @@ fn infer_pass(cfg: &MirCfg, reprs: &mut HashMap<String, MirRepr>) {
     }
 }
 
-fn infer_expr(e: &MirExpr, reprs: &HashMap<String, MirRepr>) -> MirRepr {
+pub(crate) fn infer_expr(e: &MirExpr, reprs: &HashMap<String, MirRepr>) -> MirRepr {
     match e {
         MirExpr::ConstI64(_) => MirRepr::Int64,
         MirExpr::ConstI32(_) => MirRepr::Int32,

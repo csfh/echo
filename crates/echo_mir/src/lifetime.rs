@@ -260,6 +260,19 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx) -> Vec<MirStmt> {
             }]
         }
         MirStmt::Loop { cond, body } => {
+            // A condition that can allocate or call is evaluated inside the
+            // iteration scope (`* c { … }` runs as `* { ? c { } | { < } … }`), so
+            // what it builds is freed every iteration. In the loop header it ran
+            // in the outer frame and piled up until the loop ended.
+            if let Some(c) = cond.as_ref().filter(|c| expr_may_own(c)) {
+                let test = MirStmt::If {
+                    arms: vec![(c.clone(), Vec::new())],
+                    else_body: Some(vec![MirStmt::Break]),
+                };
+                let body: Vec<MirStmt> =
+                    std::iter::once(test).chain(body.iter().cloned()).collect();
+                return rewrite_loop(ctx, None, &body, |body| MirStmt::Loop { cond: None, body });
+            }
             // Outer once-scope for demotion; per-iteration scope inside body for break.
             rewrite_loop(ctx, None, body, |body| MirStmt::Loop {
                 cond: cond.clone(),
@@ -440,7 +453,17 @@ fn promote_store(
     if let Some(index) = index {
         *index = hoist(v, index, ctx);
     }
+    let fresh = expr_is_fresh_alloc(value);
     let value = hoist(v, value, ctx);
+    // A fresh value is registered first, as a bind's is: the graph promote moves
+    // what its frame owns, so a value the literal holds through a call
+    // (`~ xs[] = [same(s)]`, `s` owned by this block) leaves with it. An unowned
+    // root moved alone and left `s` to be freed with the block.
+    if fresh && let MirExpr::Name(_) = &value {
+        v.push(MirStmt::ScopeRegister {
+            value: value.clone(),
+        });
+    }
     v.push(MirStmt::ScopePromote {
         value: value.clone(),
         target: target.unwrap_or(ROOT_SCOPE),
@@ -1367,6 +1390,106 @@ mod tests {
             out.iter()
                 .any(|s| matches!(s, MirStmt::ScopeEnter { id: 1 })),
             "loop still wrapped in once-scope: {out:?}"
+        );
+    }
+
+    /// `~ xs[] = [same(s)]` from a block: the stored literal is registered before
+    /// it is promoted to `xs`'s frame, so the graph promote carries what this
+    /// frame owns (`s`, reached only through the call) along with it.
+    #[test]
+    fn a_stored_literal_is_registered_before_its_promote() {
+        let call = MirExpr::Call {
+            target: CallTarget::Function {
+                module_path: "t.echo".into(),
+                name: "same".into(),
+            },
+            args: vec![MirExpr::Name("s".into())],
+            ret: MirRetShape::Plain,
+        };
+        let out = inject_lifetime(
+            vec![
+                MirStmt::Set {
+                    name: "xs".into(),
+                    value: MirExpr::ListLit(vec![]),
+                    span: None,
+                },
+                MirStmt::If {
+                    arms: vec![(
+                        MirExpr::ConstBool(true),
+                        vec![MirStmt::ListPush {
+                            base: MirExpr::Name("xs".into()),
+                            value: MirExpr::ListLit(vec![call]),
+                        }],
+                    )],
+                    else_body: None,
+                },
+            ],
+            &BodyTypes::default(),
+        );
+        let Some(MirStmt::If { arms, .. }) = out.iter().find(|s| matches!(s, MirStmt::If { .. }))
+        else {
+            panic!("no if: {out:?}");
+        };
+        let arm = &arms[0].1;
+        let reg = arm
+            .iter()
+            .position(|s| matches!(s, MirStmt::ScopeRegister { value: MirExpr::Name(n) } if n.starts_with("__store")));
+        let promote = arm
+            .iter()
+            .position(|s| matches!(s, MirStmt::ScopePromote { value: MirExpr::Name(n), .. } if n.starts_with("__store")));
+        assert!(
+            matches!((reg, promote), (Some(r), Some(p)) if r < p),
+            "register, then promote: {arm:?}"
+        );
+    }
+
+    /// A condition that calls is tested inside the iteration scope, so what it
+    /// builds is freed each iteration; a condition over names stays in the header.
+    #[test]
+    fn an_owning_loop_condition_runs_in_the_iteration_scope() {
+        let call = MirExpr::Call {
+            target: CallTarget::Function {
+                module_path: "t.echo".into(),
+                name: "more".into(),
+            },
+            args: vec![MirExpr::StringLit {
+                bytes: b"x".to_vec(),
+            }],
+            ret: MirRetShape::Plain,
+        };
+        let out = inject_lifetime(
+            vec![MirStmt::Loop {
+                cond: Some(call),
+                body: vec![],
+            }],
+            &BodyTypes::default(),
+        );
+        let Some(MirStmt::Loop { cond, body }) =
+            out.iter().find(|s| matches!(s, MirStmt::Loop { .. }))
+        else {
+            panic!("no loop: {out:?}");
+        };
+        assert!(cond.is_none(), "{out:?}");
+        assert!(
+            matches!(
+                &body[..],
+                [MirStmt::ScopeEnter { .. }, MirStmt::If { else_body: Some(e), .. }, ..]
+                    if matches!(&e[..], [.., MirStmt::Break])
+            ),
+            "test first, inside the iteration scope: {body:?}"
+        );
+
+        let out = inject_lifetime(
+            vec![MirStmt::Loop {
+                cond: Some(MirExpr::Name("go".into())),
+                body: vec![],
+            }],
+            &BodyTypes::default(),
+        );
+        assert!(
+            out.iter()
+                .any(|s| matches!(s, MirStmt::Loop { cond: Some(_), .. })),
+            "{out:?}"
         );
     }
 

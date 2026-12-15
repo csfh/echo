@@ -351,6 +351,51 @@ frame; an exiting frame is drained in place; leaves (strings, bytes, floats) ski
 `note_heap_alloc` seeds the per-thread verified cache so the first probe skips the lock; and
 the tombstone hash operations only happen when a free is deferred.
 
+### Temporaries
+
+A value built where it is only read (a call or prim argument, an operator
+operand, a branch condition) is owned by the frame that evaluates it. Before,
+nothing registered it, so no frame freed it: `str.len("abc")`,
+`bytes.index_of(buf, CRLF, p)` (a `#` constant folds to a literal at each use),
+`s == "GET"`, `g(1.5)` and `g([1, 2])` each leaked one allocation per
+evaluation. `own_temporaries` (`crates/echo_mir/src/temps.rs`, after
+representation analysis) gives such a value its own temp and a
+`ScopeRegister` just before the op, so it is freed with that frame. A callee
+that keeps it is covered like any owned value: the store barrier moves what a
+container stores, the bounded return hands a returned value to the caller,
+and task pins hold captures. e26 `run/lifetime/021` runs those paths (a
+callee that stores, returns or spawns a task over its temporary argument); the
+MIR tests in `temps.rs` show the registration itself.
+
+- **What moves:** string, bytes and locator literals and interpolations; lists,
+  structs and ranges built from constants, scalar names and literals; a float
+  box (`__box`) read once as an argument. A list or struct over a name's heap
+  value (`g([s])`) stays unowned: registering it adopts every unowned value it
+  holds, so `s` would be freed with this frame while its holder still reads it. Construction has no effect, so moving it
+  ahead of the op's other sub-expressions changes nothing. An interpolation
+  formats what it names, so one that formats anything but a scalar, string,
+  bytes or locator stays in place after a call in the same op.
+- **Stores:** `~ xs[] = [same(s)]` registers the fresh value before promoting
+  it to `xs`'s frame, as a bind does, so what the value's frame owns (`s`, or a
+  literal argument `same` handed back) moves with it. An unowned root used to
+  move alone and leave `s` to be freed with the block.
+- **What does not:** function values (a native may keep one past the call), and
+  floats codegen boxes implicitly (outside a `BoxValue`, such as a float inside
+  a nested call's arguments): those still have no owner.
+- **Loop conditions:** a `*` condition that can allocate or call is tested at
+  the top of the body, inside the iteration's scope (`inject_lifetime` runs
+  `* c { … }` as `* { ? c { } | { < } … }`), so what it builds is freed every
+  iteration. In the loop header it ran in the loop's outer frame and piled up
+  until the loop ended, call results included (1M iterations of
+  `* i < n && str.len("abcdef") > 2`: 105 MB before, 8 MB now).
+
+Measured on mentat (`-O2`, release runtime). Growth per request on one
+pipelined connection: PING 650 B → 0, GET 1150 B → 0, SET 1400 B → 127 B (the
+rest is the overwrite gap below). Its `tests/bench_client.py` run peaked at
+659 MB and now peaks at 93 MB, and pipelined throughput rose 50-60% (PING
+120k → 186k ops/s, GET 67k → 104k) because freeing costs less than growing the
+heap.
+
 **Names and scopes (lifetime pass).** A block owns the names it introduces; leaving the
 block forgets them (`Ctx::close_scope`). Two sibling blocks may therefore each bind the same
 name afresh. Before this, the first block's entry stayed in the owner table, the second
@@ -359,6 +404,21 @@ promoted into the first block's scope, which had already exited
 ("promote to non-open scope"). e26 `lifetime/018`, MIR tests `sibling_blocks_*`.
 
 **Known gaps (follow-ups, not yet fixed):**
+
+- **A block-local container adopts an unowned value.** Registering a container
+  owns every unowned value it reaches. A task's result (`- s = job`) and an
+  argument built around a call (`f([make()])`) have no owner, so `$ tmp = [s]`
+  inside a block frees `s` at the block's end while an outer name still reads it.
+  The task result and the impure argument need owners.
+
+- **Overwritten values stay held until their owner exits.** `~ acc = new` inside a
+  loop promotes the new value to `acc`'s frame and leaves the old one owned there,
+  so a long loop that reassigns an outer binding grows by one value per iteration
+  (1M iterations of `~ acc = bytes.cat(x, x)`: 158 MB). A value replaced in a
+  container (`m.put(k, v)` on an existing key; 1M puts to one key: 157 MB) is
+  held the same way until the container's frame ends. Freeing the old value at
+  the overwrite is unsound while another name may alias it (`$ y = acc`);
+  fixing this needs ownership to read alias facts, or counts.
 
 - Interleaved walks on different threads over the same shared graph can still
   re-visit a node (each walk's mark may be overwritten by the other's epoch); this

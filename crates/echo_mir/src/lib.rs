@@ -13,6 +13,7 @@ mod repr;
 mod scalars;
 mod simplify;
 mod ssa;
+mod temps;
 
 pub use cfg::{
     BlockId, MirBlock, MirCfg, MirOp, Terminator, match_payload_names, structured_to_cfg,
@@ -786,7 +787,9 @@ fn prepare_cfg(
     let cfg = structured_to_cfg_with_fallthrough(&body, ret, fallthrough);
     let cfg = construct_ssa(cfg, params);
     let (cfg, reprs) = analyze_reprs(cfg, params);
-    simplify_local(cfg, reprs)
+    let (cfg, mut reprs) = simplify_local(cfg, reprs);
+    let cfg = temps::own_temporaries(cfg, &mut reprs);
+    (cfg, reprs)
 }
 
 /// Debug-info variables: each parameter and bound name of the body, labelled
@@ -3220,7 +3223,7 @@ mod tests {
     }
 
     /// Lower one checked source file the way the pipeline does.
-    fn lower_checked(src: &str) -> LoweredProgram {
+    pub(crate) fn lower_checked(src: &str) -> LoweredProgram {
         lower_checked_exporting(src, &[])
     }
 
