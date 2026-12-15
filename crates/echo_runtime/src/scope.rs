@@ -879,6 +879,51 @@ pub(crate) fn pin_for_task(args: &[i64]) -> Vec<i64> {
 /// ([`pin_late`]) go with it.
 #[cfg(any(feature = "host-io", test))]
 pub(crate) fn unpin_task(pins: &[i64]) {
+    unpin(pins, &HandleSet::default());
+}
+
+/// Hold what a finished task's result reaches until the task is joined.
+///
+/// A body may return a value it captured (`() [s] { ^ s }`). The last unpin frees
+/// a capture whose owning frame already let go, so the joiner would read freed
+/// memory. Every pinned handle reachable from `result` gains one pin here, taken
+/// before the body's own pins go; [`release_result`] drops them at the join.
+#[cfg(any(feature = "host-io", test))]
+pub(crate) fn hold_result(result: i64) -> Vec<i64> {
+    if PINNED_ANY.load(Ordering::Acquire) == 0 || !crate::is_live_heap(result) {
+        return Vec::new();
+    }
+    let mut seen: HandleSet = HandleSet::default();
+    seen.insert(result);
+    let mut queue = VecDeque::from([result]);
+    let mut order = Vec::new();
+    while let Some(h) = queue.pop_front() {
+        order.push(h);
+        for child in child_candidates(h) {
+            if crate::is_live_heap(child) && seen.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+    let mut table = pinned();
+    order
+        .into_iter()
+        .filter(|h| table.get_mut(h).map(|pin| pin.count += 1).is_some())
+        .collect()
+}
+
+/// Drop the pins [`hold_result`] took, at the join. A held value whose owner
+/// already let go is not freed: the joiner has it now, unowned like any value a
+/// task returns. Values stored into it late go as in [`unpin_task`].
+#[cfg(any(feature = "host-io", test))]
+pub(crate) fn release_result(held: &[i64]) {
+    unpin(held, &held.iter().copied().collect());
+}
+
+/// Drop one pin per handle in `pins`; an orphan whose last pin goes is freed,
+/// unless it is in `keep`.
+#[cfg(any(feature = "host-io", test))]
+fn unpin(pins: &[i64], keep: &HandleSet) {
     let mut to_free = Vec::new();
     {
         let mut table = pinned();
@@ -894,7 +939,7 @@ pub(crate) fn unpin_task(pins: &[i64]) {
                 };
                 PINNED_ANY.fetch_sub(1, Ordering::AcqRel);
                 work.extend(gone.attached);
-                if gone.orphan {
+                if gone.orphan && !keep.contains(&h) {
                     to_free.push(h);
                 }
             }
@@ -1917,6 +1962,48 @@ mod tests {
             !crate::is_live_heap(arg) && !crate::is_live_heap(child),
             "orphaned values are freed by the last unpin"
         );
+        test_reset();
+    }
+
+    /// A task that returns its capture (`() [s] { ^ s }`) after the spawner's frame
+    /// let go of it: the result outlives the body's pins and is handed to the joiner.
+    #[test]
+    fn a_task_result_from_its_captures_survives_the_last_unpin() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let child = echo_runtime_list_new();
+        echo_runtime_scope_register(child);
+        let arg = echo_runtime_list_new();
+        echo_runtime_scope_register(arg);
+        unsafe {
+            echo_runtime_list_push(arg, child);
+        }
+        let other = echo_runtime_list_new();
+        echo_runtime_scope_register(other);
+        let born = free_log::seq();
+        let pins = pin_for_task(&[arg, other]);
+        echo_runtime_scope_exit(0); // the spawner's frame ends: all three are orphans
+
+        let held = hold_result(arg); // the body returned its first capture
+        assert_eq!(held.len(), 2, "the result and what it reaches");
+        unpin_task(&pins); // the body is done
+        assert!(
+            !free_log::freed_since(arg, born) && !free_log::freed_since(child, born),
+            "the result was freed before the join"
+        );
+        assert!(
+            free_log::freed_since(other, born),
+            "a capture the result does not reach is still freed"
+        );
+        release_result(&held); // the join
+        assert!(
+            !free_log::freed_since(arg, born) && !free_log::freed_since(child, born),
+            "the joiner's result was freed"
+        );
+        assert!(crate::is_live_heap(arg) && crate::is_live_heap(child));
+        free_now(arg);
+        free_now(child);
         test_reset();
     }
 

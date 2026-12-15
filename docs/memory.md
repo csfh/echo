@@ -267,6 +267,15 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   `unpin_task`, run by the worker when the body is done (also after a panic),
   frees orphans. This covers functions that return the task handle and per-iteration
   spawns that are never joined in the spawning frame (`http.serve`).
+- **Task results from captures.** A body may return what it captured
+  (`() [s] { ^ s }`). If the frame that owned `s` already let go, the body's
+  last unpin would free it before the joiner reads it. So when the body
+  finishes, `hold_result` takes one more pin on every pinned handle the result
+  reaches, before the body's own pins go; the first join drops them with
+  `release_result`, which hands an orphan to the joiner instead of freeing it
+  (unowned there, like other task results). A task that is never joined drops
+  them when its handle is freed, and the orphans are freed then (e26
+  `run/task/021`).
 - **Late stores into a pinned container.** A task reads its captures after the spawn
   returns, so a value the spawner stores into a pinned container *later* is reachable
   from the task without having been pinned at spawn time, and the frame that owns it

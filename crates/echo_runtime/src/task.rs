@@ -36,8 +36,21 @@ pub(crate) struct TaskInner {
     /// Handles pinned on the spawner's side for the task's lifetime: the arguments
     /// and everything reachable from them (dropped when the body has finished).
     pins: Vec<i64>,
+    /// Pins on what the finished body's result reaches, held until the first join
+    /// hands the result over (`scope::hold_result`).
+    held: Mutex<Vec<i64>>,
     /// Still needs a language-level `-` join.
     joined: Mutex<bool>,
+}
+
+impl Drop for TaskInner {
+    /// Never joined: the result's pins go the ordinary way (orphans are freed).
+    fn drop(&mut self) {
+        let held = std::mem::take(self.held.get_mut().unwrap_or_else(|e| e.into_inner()));
+        if !held.is_empty() {
+            crate::scope::unpin_task(&held);
+        }
+    }
 }
 
 #[repr(C)]
@@ -77,6 +90,7 @@ pub(crate) fn test_alloc_task_handle() -> i64 {
         argc: 0,
         args: [0; MAX_TASK_ARGS],
         pins: Vec::new(),
+        held: Mutex::new(Vec::new()),
         joined: Mutex::new(true),
     });
     crate::heap_to_handle(Box::new(EchoTask {
@@ -139,6 +153,7 @@ fn new_task(entry: usize, shape: TaskShape, argc: u8, args: [i64; MAX_TASK_ARGS]
         argc,
         args,
         pins,
+        held: Mutex::new(Vec::new()),
         joined: Mutex::new(false),
     });
     {
@@ -304,6 +319,8 @@ pub unsafe extern "C" fn echo_runtime_task_join_wide(handle: i64) -> i128 {
         match *st {
             TaskState::Finished(v) => {
                 drop(st);
+                let held = std::mem::take(&mut *task.inner.held.lock().expect("task held"));
+                crate::scope::release_result(&held);
                 join_mark(task);
                 return v;
             }
@@ -451,6 +468,10 @@ pub(crate) fn run_task_inner(inner: &Arc<TaskInner>) {
     };
     crate::scope::unpin_foreign(&pinned);
     crate::scope::release_handed(handed);
+    // A result the body returned from its captures must outlive their pins.
+    if let TaskState::Finished(v) = result {
+        *inner.held.lock().expect("task held") = crate::scope::hold_result(v as i64);
+    }
     // The body is done: release what the spawner's side kept alive for it.
     crate::scope::unpin_task(&inner.pins);
     {

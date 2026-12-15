@@ -1,0 +1,46 @@
+; A task returns a value it captured. The frame that owned the value ends before
+; the task finishes, so the task's pins are the last thing holding it: the result
+; must survive them until the join hands it over.
+/ std/io
+/ std/str
+/ std/time
+
+$ spawn_echo = (s) {
+    + t = () [s] {
+        time.sleep_ms(80)
+        ^ s
+    }
+    ^ t
+}
+
+$ start_bound = () {
+    $ s = str.cat("bound-", "text")
+    ^ spawn_echo(s)
+}
+
+$ start_literal = () {
+    ^ spawn_echo("literal-text")
+}
+
+$ churn = () {
+    $ a = str.from_int(777777777)
+    $ b = ["xxxxxxxxxxxxx", "yyyyyyyyyyyy"]
+    ^ 1
+}
+
+$ one = start_bound()
+$ two = start_literal()
+~ c = 0
+* c < 300 {
+    $ x = churn()
+    ~ c = c + 1
+}
+- v = one
+- w = two
+~ k = 0
+* k < 300 {
+    $ y = churn()
+    ~ k = k + 1
+}
+io.print(v)
+io.print(w)
