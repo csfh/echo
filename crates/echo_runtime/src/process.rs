@@ -190,12 +190,17 @@ mod tests {
     use super::*;
     use crate::echo_runtime_string_from_utf8;
 
+    // The runtime lock protects individual accesses. Each test needs the
+    // process-wide argv override to stay stable until its guard drops.
+    static ARGV_TEST: Mutex<()> = Mutex::new(());
+
     fn s(text: &str) -> i64 {
         unsafe { echo_runtime_string_from_utf8(text.as_ptr(), text.len()) }
     }
 
     #[test]
     fn args_nonempty() {
+        let _lock = ARGV_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let list = echo_runtime_process_args();
         let n = unsafe { crate::echo_runtime_list_len(list) };
         assert!(n >= 1, "expected at least argv0, got {n}");
@@ -206,6 +211,7 @@ mod tests {
 
     #[test]
     fn args_override_replaces_env_argv() {
+        let _lock = ARGV_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let _g = ProcessArgsOverride::apply(vec![
             "prog.echo".into(),
             "--verbose".into(),
@@ -224,6 +230,7 @@ mod tests {
 
     #[test]
     fn args_override_drop_restores_env_argv() {
+        let _lock = ARGV_TEST.lock().unwrap_or_else(|e| e.into_inner());
         {
             let _g = ProcessArgsOverride::apply(vec!["only-override".into()]);
             let list = echo_runtime_process_args();
