@@ -123,7 +123,11 @@ codegen
 A `RegionId` identifies a lexical region within one checked source. Within
 an activation, an ancestor outlives its descendants. Lexical containment alone
 cannot prove that relation across a function or task boundary. Task capture
-parameters borrow the original handles for the task's lifetime.
+parameters borrow the original handles for the task's lifetime. On the
+spawner's side the capture is a read of the parent's own place: a binding
+scoped to a loop iteration keeps its iteration frame, and the runtime's task
+pins keep it alive while a task that outlives the iteration still runs
+(`echo26/run/task/020*`).
 
 The checker records where a value must survive. MIR maps a checked place
 (region and definition) to the frame active at its introduction. This keeps

@@ -1,0 +1,51 @@
+; A task captures a binding scoped to one loop iteration. The task outlives the iteration
+; (it is joined in a later iteration or after the loop), so the capture must stay alive until the task is done;
+; tasks joined inside the loop must not keep their captures alive for the whole run.
+/ std/io
+/ std/str
+/ std/time
+
+$ churn = () {
+    $ a = [91, 92, 93]
+    $ b = str.from_int(777)
+    ^ a[0]
+}
+
+~ total = 0
+~ i = 0
+* i < 3 {
+    $ row = [i, i + 10, i + 20]
+    + t = () [row] {
+        ^ row[0] + row[1] + row[2]
+    }
+    - v = t
+    ~ total = total + v
+    ~ i = i + 1
+}
+
++ idle = {
+    ^ 0
+}
+~ last = idle
+~ earlier = 0
+~ j = 0
+* j < 3 {
+    $ data = [j * 100, 1, 2]
+    + late = () [data] {
+        time.sleep_ms(80)
+        ^ data[0] + data[1] + data[2]
+    }
+    - p = last
+    ~ earlier = earlier + p
+    ~ last = late
+    ~ j = j + 1
+}
+~ k = 0
+* k < 300 {
+    $ x = churn()
+    ~ k = k + 1
+}
+- w = last
+io.print(str.from_int(total))
+io.print(str.from_int(earlier))
+io.print(str.from_int(w))

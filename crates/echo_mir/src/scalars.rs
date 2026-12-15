@@ -334,11 +334,23 @@ impl Walk<'_> {
     fn expr(&mut self, e: &HirExpr) {
         match &e.kind {
             HirExprKind::Name(n) => {
-                if let (Some(id), Some(qualified)) = (
-                    self.types.resolution.id_at(e.span),
+                if let (Some(d), Some(qualified)) = (
+                    self.types.resolution.at(e.span),
                     self.types.region_type(e.span),
                 ) {
-                    self.note_place(n, id, qualified.lifetime);
+                    // A task spawn argument keeps its capture's span, which defines
+                    // the task's parameter; the value read is the parent's binding.
+                    let d = d
+                        .captured
+                        .and_then(|p| self.types.resolution.definition(p))
+                        .filter(|p| p.local_name() == *n)
+                        .unwrap_or(d);
+                    let lifetime = match qualified.lifetime {
+                        Lifetime::Plain => Lifetime::Plain,
+                        _ if d.parameter => Lifetime::Borrowed(d.id),
+                        _ => Lifetime::Scope(d.region),
+                    };
+                    self.note_place(n, d.id, lifetime);
                 }
                 self.note(n, self.type_at(e));
             }
@@ -414,6 +426,37 @@ mod tests {
         let hir = echo_hir::lower_file(&file, &HashSet::new(), &types.resolution);
         let body = hir.bodies.last().expect("a body");
         BodyTypes::of_body(&body.body, &types)
+    }
+
+    fn facts_of(src: &str, symbol: &str) -> BodyTypes {
+        let mut map = SourceMap::new();
+        let id = map.add("t.echo", src);
+        let file = parse(map.get(id).unwrap()).file.expect("ast");
+        let (_, types) = echo_semantics::check_file_typed(&file, &[]);
+        let hir = echo_hir::lower_file(&file, &HashSet::new(), &types.resolution);
+        let body = hir
+            .bodies
+            .iter()
+            .find(|b| b.symbol == symbol)
+            .expect(symbol);
+        BodyTypes::of_body(&body.body, &types)
+    }
+
+    /// A spawn argument keeps its capture's span, which defines the task's
+    /// parameter. Reading it must not make the parent's binding a borrowed
+    /// place: that owned the value at the root, so a loop that spawned tasks
+    /// kept every iteration's capture alive (97 MB instead of 4 MB).
+    #[test]
+    fn task_capture_keeps_the_parent_place() {
+        let f = facts_of(
+            "$ f = (n) {\n    ~ i = 0\n    * i < n {\n        $ row = [i, 1]\n        + t = () [row] {\n            ^ row[0]\n        }\n        - v = t\n        ~ i = i + 1\n    }\n    ^ 0\n}\n",
+            "f",
+        );
+        assert!(
+            matches!(f.places.get("row"), Some(Place::Local(..))),
+            "captured loop binding stays in its loop region: {:?}",
+            f.places.get("row")
+        );
     }
 
     #[test]
