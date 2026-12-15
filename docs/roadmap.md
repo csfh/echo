@@ -308,11 +308,12 @@ payloads, `&` call-through unwrap, `#` function values, reject-path e26
 belt, and dispose of task/TCP/UDP/FS-file handles. Name-keyed demote stays
 **off**.
 
-[G9](sota-gaps.md) closed (2026-12-14). The checker supplies definition IDs
-and lexical region types to inference, lowering and editor navigation.
-[MIR](mir.md#call-and-container-aliases) tracks possible aliases through
-direct and indirect calls, struct fields and list slots. The runtime still
-checks dynamic owners on outward transfers under ADR 0016.
+[G9](sota-gaps.md) is **partial** (2026-12-14). The checker supplies
+definition IDs and lexical region types to inference, lowering and editor
+navigation. [MIR](mir.md#call-and-container-aliases) tracks possible aliases
+through direct and indirect calls, struct fields and list slots, but only
+scalar box elision reads those summaries; no ownership decision does yet. The
+runtime still checks dynamic owners on outward transfers under ADR 0016.
 
 Locator classification is locked
 (path vs URI: `scheme://` / leading `/` / else relative; no normalize).

@@ -117,7 +117,8 @@ the caller. The analysis applies the same rules through function values.
 Target sets merge across callers and repeated allocations at a single site.
 Writes add possibilities even when they overwrite an earlier value. This can
 prevent an optimization. Only `NoEscape` scalar boxes with pure payloads
-qualify for substitution. A required ABI box stays live. The single-CFG
+qualify for substitution; no scope or ownership op reads the escape classes
+yet. A required ABI box stays live. The single-CFG
 `analyze_escapes` entry point treats missing callees as opaque.
 
 ### Scope ownership ops (MIR)

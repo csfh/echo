@@ -93,7 +93,7 @@ Each item: **gap** → **SOTA requirement** → **status**.
 | G6 | Docs diagram contradicted live call graph | Docs match reality | **Closed** — this file + architecture/pipeline updates |
 | G7 | No line/column map in `echo_source` | Line maps for IDE-quality diags | **Closed** — `LineMap` on `SourceFile`; `xo` emits `path:line:col`; LSP still uses UTF-16 `byte_to_position` |
 | G8 | MIR is structured (If/Loop), not BB/SSA | CFG/SSA + repr handoff for **hyper-optimizable LLVM IR** | **Closed** — CFG → SSA → repr → simplify → escape → simplify → LLVM; generic mid-end is LLVM ([`mir.md`](mir.md)) |
-| G9 | Full DefId / region type system | Industrial type IR | **Closed** — definition-based inference, region-qualified types, outlives checks, transfer obligations, MIR frame mapping and interprocedural alias summaries. The runtime checks dynamic ownership under ADR 0016. |
+| G9 | Full DefId / region type system | Industrial type IR | **Partial** — definition-based inference, region-qualified types, outlives checks, transfer obligations and MIR frame mapping landed. Interprocedural alias summaries exist but only guide scalar box elision; no ownership decision reads them (demotion stays off). The runtime checks dynamic ownership under ADR 0016. |
 | G10 | Full IDE (hover, complete, goto) | Rich LSP | **Closed** — `echo_lsp` full depth on shared pipeline (see [`lsp.md`](lsp.md)) |
 | G11 | No LLVM mid-end / `-O` model | Same `OptLevel` → `default<On>` for JIT+AOT; verify gates | **Closed** — shared `OptLevel`; O0 skips passes; Oz is size pipeline; IR/AOT cache keys safe; `xo ir|run|build` |
 
