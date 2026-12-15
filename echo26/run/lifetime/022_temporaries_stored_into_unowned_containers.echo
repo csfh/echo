@@ -1,0 +1,75 @@
+; A temporary the caller's frame owns (a literal call argument) that a callee
+; stores into a container no frame owns (an argument list built around a call,
+; a task's result) outlives the caller's frame: the store hands it back to no
+; owner instead of letting that frame free it under the container.
+/ std/io
+/ std/str
+
+$ churn = () {
+    $ a = str.from_int(777777777)
+    $ b = ["xxxxxxxxxxxxx", "yyyyyyyyyyyy"]
+    $ c = [1.5, 2.5]
+    ^ 1
+}
+$ churn_n = (n) {
+    ~ c = 0
+    * c < n {
+        $ x = churn()
+        ~ c = c + 1
+    }
+    ^ 0
+}
+$ same = (v) {
+    ^ v
+}
+$ keep = (xs, v) {
+    ~ xs[] = v
+    ^ 0
+}
+% box {
+    ~ v
+}
+$ setf = (b, v) {
+    ~ b.v = v
+    ^ 0
+}
+
+; an argument list around a bound name, filled by a helper
+$ with_flag = (xs) {
+    keep(xs, "--flag")
+    ^ xs
+}
+$ cmd = str.cat("c", "md")
+$ args = with_flag([cmd, "path"])
+
+; an argument list around a call, filled from a branch
+$ fill = (xs) {
+    ? 3 > 1 {
+        keep(xs, "lit")
+    }
+    ^ xs
+}
+$ filled = fill([same("x")])
+
+; a task's result, filled from a loop with literals, interpolations and lists
++ made = () {
+    ^ [["first"]]
+}
+- got = made
++ made_box = () {
+    ^ box { v: "init" }
+}
+- got_box = made_box
+~ i = 0
+* i < 3 {
+    keep(got, ["row{i}", "b"])
+    setf(got_box, "field{i}")
+    ~ i = i + 1
+}
+
+churn_n(300)
+io.print(args[2])
+io.print(filled[1])
+io.print(got[1][0])
+io.print(got[3][0])
+io.print(got_box.v)

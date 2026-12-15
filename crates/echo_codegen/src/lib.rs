@@ -46,9 +46,9 @@ use echo_codegen_abi::{
     RT_PROCESS_RUN_CAPTURE, RT_PROCESS_RUN_CWD, RT_PROCESS_SPAWN_PIPES, RT_PROCESS_WAIT,
     RT_RANDOM_FLOAT, RT_RANDOM_SEED, RT_RANDOM_U64, RT_RANGE_NEW, RT_REFLECT_KEY_BYTES,
     RT_REFLECT_KIND, RT_REFLECT_KIND_NAME, RT_SCOPE_DISOWN, RT_SCOPE_ENTER, RT_SCOPE_EXIT,
-    RT_SCOPE_PROMOTE, RT_SCOPE_REGISTER, RT_SCOPE_RELEASE, RT_SHA256, RT_SHA512, RT_SLEEP_MS,
-    RT_STDIN_READ, RT_STORE_CAS, RT_STORE_CAS_CREATE, RT_STORE_CLOSE, RT_STORE_GET,
-    RT_STORE_GET_IF_NONE_MATCH, RT_STORE_GET_RANGE, RT_STORE_HEAD, RT_STORE_KEYS,
+    RT_SCOPE_PROMOTE, RT_SCOPE_REGISTER, RT_SCOPE_REGISTER_TEMP, RT_SCOPE_RELEASE, RT_SHA256,
+    RT_SHA512, RT_SLEEP_MS, RT_STDIN_READ, RT_STORE_CAS, RT_STORE_CAS_CREATE, RT_STORE_CLOSE,
+    RT_STORE_GET, RT_STORE_GET_IF_NONE_MATCH, RT_STORE_GET_RANGE, RT_STORE_HEAD, RT_STORE_KEYS,
     RT_STORE_MEMORY_NEW, RT_STORE_PUT, RT_STORE_S3_NEW, RT_STR_BUILDER_FINISH, RT_STR_BUILDER_NEW,
     RT_STR_BUILDER_PUSH_STR, RT_STR_BUILDER_PUSH_VALUE, RT_STR_CAT, RT_STR_CONTAINS,
     RT_STR_ENDS_WITH, RT_STR_FROM_BYTES, RT_STR_FROM_DEBUG, RT_STR_FROM_DURATION,
@@ -425,6 +425,7 @@ pub fn emit_llvm_with(prog: &MirProgram, opt: OptLevel) -> EmitResult {
     module.add_function(RT_SCOPE_ENTER, scope_id_ty, None);
     module.add_function(RT_SCOPE_EXIT, scope_id_ty, None);
     module.add_function(RT_SCOPE_REGISTER, scope_id_ty, None);
+    module.add_function(RT_SCOPE_REGISTER_TEMP, scope_id_ty, None);
     module.add_function(RT_SCOPE_DISOWN, scope_id_ty, None);
     module.add_function(RT_SCOPE_RELEASE, scope_id_ty, None);
     let scope_promote_ty = context
@@ -1994,6 +1995,12 @@ pub fn run_jit_ir_with(ir: &str, opt: OptLevel) -> Result<i64, String> {
     map_runtime_symbol(
         &module,
         &ee,
+        RT_SCOPE_REGISTER_TEMP,
+        echo_runtime_scope_register_temp as extern "C" fn(i64) as usize,
+    )?;
+    map_runtime_symbol(
+        &module,
+        &ee,
         RT_SCOPE_DISOWN,
         echo_runtime_scope_disown as extern "C" fn(i64) as usize,
     )?;
@@ -2083,36 +2090,37 @@ use echo_runtime::{
     echo_runtime_range_new, echo_runtime_reflect_key_bytes, echo_runtime_reflect_kind,
     echo_runtime_reflect_kind_name, echo_runtime_scope_disown, echo_runtime_scope_enter,
     echo_runtime_scope_exit, echo_runtime_scope_promote, echo_runtime_scope_register,
-    echo_runtime_scope_release, echo_runtime_sha256, echo_runtime_sha512, echo_runtime_sleep_ms,
-    echo_runtime_stdin_read, echo_runtime_store_cas, echo_runtime_store_cas_create,
-    echo_runtime_store_close, echo_runtime_store_get, echo_runtime_store_get_if_none_match,
-    echo_runtime_store_get_range, echo_runtime_store_head, echo_runtime_store_keys,
-    echo_runtime_store_memory_new, echo_runtime_store_put, echo_runtime_store_s3_new,
-    echo_runtime_str_cat, echo_runtime_str_contains, echo_runtime_str_ends_with,
-    echo_runtime_str_from_bytes, echo_runtime_str_from_debug, echo_runtime_str_from_duration,
-    echo_runtime_str_from_float, echo_runtime_str_from_int, echo_runtime_str_from_locator,
-    echo_runtime_str_get, echo_runtime_str_len, echo_runtime_str_repeat, echo_runtime_str_replace,
-    echo_runtime_str_slice, echo_runtime_str_split, echo_runtime_str_starts_with,
-    echo_runtime_str_to_lower, echo_runtime_str_to_upper, echo_runtime_str_trim,
-    echo_runtime_string_builder_finish, echo_runtime_string_builder_new,
-    echo_runtime_string_builder_push_str, echo_runtime_string_builder_push_value,
-    echo_runtime_string_from_utf8, echo_runtime_struct_get, echo_runtime_struct_new,
-    echo_runtime_struct_new_named, echo_runtime_struct_set, echo_runtime_struct_type_is,
-    echo_runtime_task_after_run, echo_runtime_task_block, echo_runtime_task_block_wide,
-    echo_runtime_task_check_joined, echo_runtime_task_join, echo_runtime_task_join_wide,
-    echo_runtime_task_shape, echo_runtime_task_spawn_args, echo_runtime_task_spawn_entry,
-    echo_runtime_tcp_accept, echo_runtime_tcp_close, echo_runtime_tcp_connect,
-    echo_runtime_tcp_listen, echo_runtime_tcp_read, echo_runtime_tcp_read_all,
-    echo_runtime_tcp_write, echo_runtime_test_bench_register, echo_runtime_test_fail,
-    echo_runtime_test_finish, echo_runtime_test_register, echo_runtime_time_format,
-    echo_runtime_time_parse, echo_runtime_tls_accept, echo_runtime_tls_close,
-    echo_runtime_tls_close_listener, echo_runtime_tls_connect, echo_runtime_tls_listen,
-    echo_runtime_tls_read, echo_runtime_tls_read_all, echo_runtime_tls_write,
-    echo_runtime_udp_bind, echo_runtime_udp_close, echo_runtime_udp_recv_from,
-    echo_runtime_udp_send_to, echo_runtime_unix_accept, echo_runtime_unix_close,
-    echo_runtime_unix_connect, echo_runtime_unix_listen, echo_runtime_unix_read,
-    echo_runtime_unix_write, echo_runtime_url_parse, echo_runtime_utf8_decode,
-    echo_runtime_utf8_valid, echo_runtime_zip_pack, echo_runtime_zip_unpack_first,
+    echo_runtime_scope_register_temp, echo_runtime_scope_release, echo_runtime_sha256,
+    echo_runtime_sha512, echo_runtime_sleep_ms, echo_runtime_stdin_read, echo_runtime_store_cas,
+    echo_runtime_store_cas_create, echo_runtime_store_close, echo_runtime_store_get,
+    echo_runtime_store_get_if_none_match, echo_runtime_store_get_range, echo_runtime_store_head,
+    echo_runtime_store_keys, echo_runtime_store_memory_new, echo_runtime_store_put,
+    echo_runtime_store_s3_new, echo_runtime_str_cat, echo_runtime_str_contains,
+    echo_runtime_str_ends_with, echo_runtime_str_from_bytes, echo_runtime_str_from_debug,
+    echo_runtime_str_from_duration, echo_runtime_str_from_float, echo_runtime_str_from_int,
+    echo_runtime_str_from_locator, echo_runtime_str_get, echo_runtime_str_len,
+    echo_runtime_str_repeat, echo_runtime_str_replace, echo_runtime_str_slice,
+    echo_runtime_str_split, echo_runtime_str_starts_with, echo_runtime_str_to_lower,
+    echo_runtime_str_to_upper, echo_runtime_str_trim, echo_runtime_string_builder_finish,
+    echo_runtime_string_builder_new, echo_runtime_string_builder_push_str,
+    echo_runtime_string_builder_push_value, echo_runtime_string_from_utf8, echo_runtime_struct_get,
+    echo_runtime_struct_new, echo_runtime_struct_new_named, echo_runtime_struct_set,
+    echo_runtime_struct_type_is, echo_runtime_task_after_run, echo_runtime_task_block,
+    echo_runtime_task_block_wide, echo_runtime_task_check_joined, echo_runtime_task_join,
+    echo_runtime_task_join_wide, echo_runtime_task_shape, echo_runtime_task_spawn_args,
+    echo_runtime_task_spawn_entry, echo_runtime_tcp_accept, echo_runtime_tcp_close,
+    echo_runtime_tcp_connect, echo_runtime_tcp_listen, echo_runtime_tcp_read,
+    echo_runtime_tcp_read_all, echo_runtime_tcp_write, echo_runtime_test_bench_register,
+    echo_runtime_test_fail, echo_runtime_test_finish, echo_runtime_test_register,
+    echo_runtime_time_format, echo_runtime_time_parse, echo_runtime_tls_accept,
+    echo_runtime_tls_close, echo_runtime_tls_close_listener, echo_runtime_tls_connect,
+    echo_runtime_tls_listen, echo_runtime_tls_read, echo_runtime_tls_read_all,
+    echo_runtime_tls_write, echo_runtime_udp_bind, echo_runtime_udp_close,
+    echo_runtime_udp_recv_from, echo_runtime_udp_send_to, echo_runtime_unix_accept,
+    echo_runtime_unix_close, echo_runtime_unix_connect, echo_runtime_unix_listen,
+    echo_runtime_unix_read, echo_runtime_unix_write, echo_runtime_url_parse,
+    echo_runtime_utf8_decode, echo_runtime_utf8_valid, echo_runtime_zip_pack,
+    echo_runtime_zip_unpack_first,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -2392,13 +2400,17 @@ fn emit_function_cfg<'ctx>(
                         .build_call(f, &[sid.into()], "")
                         .expect("scope_exit");
                 }
-                MirOp::ScopeRegister { value } => {
+                MirOp::ScopeRegister { value, temp } => {
                     let Some(h) = emit_expr_i64(&mut cx, value) else {
                         continue;
                     };
                     let f = cx
                         .module
-                        .get_function(RT_SCOPE_REGISTER)
+                        .get_function(if *temp {
+                            RT_SCOPE_REGISTER_TEMP
+                        } else {
+                            RT_SCOPE_REGISTER
+                        })
                         .expect("scope_register");
                     let _ = cx
                         .builder
@@ -7421,6 +7433,40 @@ mod llvm_opt_tests {
         assert!(
             ir.contains("echo_runtime_list_push"),
             "expected list_push; ir=\n{ir}"
+        );
+    }
+
+    /// A temporary's registration calls the runtime's temp entry; a plain one
+    /// keeps `scope_register`.
+    #[test]
+    fn a_temporary_registration_calls_register_temp() {
+        let path = PathBuf::from("/t.echo");
+        let mut f = mir_fn(
+            &path,
+            "__toplevel",
+            &[],
+            vec![MirStmt::ReturnOk(MirExpr::ConstI64(0), None)],
+        );
+        for (temp, text) in [(true, "tmp"), (false, "plain")] {
+            f.cfg.blocks[0].ops.insert(
+                0,
+                echo_mir::MirOp::ScopeRegister {
+                    value: MirExpr::StringLit {
+                        bytes: text.as_bytes().to_vec(),
+                    },
+                    temp,
+                },
+            );
+        }
+        let prog = MirProgram {
+            functions: vec![f],
+            entry_path: path,
+        };
+        let ir = emit_llvm(&prog).ir;
+        assert!(
+            ir.contains("call void @echo_runtime_scope_register_temp(")
+                && ir.contains("call void @echo_runtime_scope_register("),
+            "ir=\n{ir}"
         );
     }
 

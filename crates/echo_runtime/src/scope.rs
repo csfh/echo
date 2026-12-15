@@ -70,6 +70,11 @@ struct ScopeState {
     /// marked [`FOREIGN_OWNER`] so no frame here adopts or frees them, and cleared
     /// when the task that handed them is done ([`release_handed`]).
     handed: Vec<i64>,
+    /// Allocations a frame owns only as a compiler temporary
+    /// ([`echo_runtime_scope_register_temp`]): what such a registration adopted
+    /// is marked too. Stored into a container nobody owns, they go back to
+    /// unowned ([`disown_temps`]) instead of being freed under it.
+    temps: HandleSet,
 }
 
 struct ScopeFrame {
@@ -117,8 +122,57 @@ pub extern "C" fn echo_runtime_scope_register(handle: i64) {
         };
         st.stack[idx].owned.insert(handle);
         st.owner.insert(handle, idx);
-        adopt_unowned_descendants(&mut st, handle, idx);
+        if !st.temps.is_empty() {
+            st.temps.remove(&handle); // a recycled address
+        }
+        adopt_unowned_descendants(&mut st, handle, idx, false);
     });
+}
+
+/// Register a temporary the compiler built for one operation (a literal call
+/// argument, `temps::own_temporaries` in echo_mir), as
+/// [`echo_runtime_scope_register`] does, and mark it and what it adopts as a
+/// temporary. A callee may store it into a container no frame owns (an argument
+/// list built around a call, a task's result); the store barrier then hands the
+/// marked graph back to no owner, the state it had before temporaries were
+/// registered, instead of letting this frame free it under the container.
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_runtime_scope_register_temp(handle: i64) {
+    if handle == 0 || !is_managed_handle(handle) {
+        return;
+    }
+    STATE.with(|c| {
+        let mut st = c.borrow_mut();
+        clear_tombstone(&mut st, handle);
+        if st.owner.contains_key(&handle) {
+            return;
+        }
+        let Some(idx) = st.stack.len().checked_sub(1) else {
+            return;
+        };
+        st.stack[idx].owned.insert(handle);
+        st.owner.insert(handle, idx);
+        st.temps.insert(handle);
+        adopt_unowned_descendants(&mut st, handle, idx, true);
+    });
+}
+
+/// A marked temporary was stored into a container no frame owns: release the
+/// marked part of its graph from this thread's frames, unowned again. Unmarked
+/// values it reaches (bound by a frame) keep their owner.
+fn disown_temps(st: &mut ScopeState, root: i64) {
+    let mut queue = VecDeque::from([root]);
+    while let Some(h) = queue.pop_front() {
+        if !st.temps.remove(&h) {
+            continue;
+        }
+        if let Some(idx) = st.owner.remove(&h)
+            && let Some(frame) = st.stack.get_mut(idx)
+        {
+            frame.owned.remove(&h);
+        }
+        queue.extend(child_candidates(h));
+    }
 }
 
 /// True only for an allocation that was logically released and is still waiting
@@ -147,7 +201,7 @@ fn pending_free(st: &ScopeState, handle: i64) -> bool {
 /// into one would be freed at the callee's exit while still reachable. The walk
 /// stops at allocations that already have an owner, so it only visits what it
 /// adopts (plus the immediate scalars of those nodes).
-fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize) {
+fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize, temp: bool) {
     // Leaves (strings, bytes, floats, ...) are the common case and have nothing to adopt: skip
     // the epoch, the header mark and the queue (which allocates on its first push).
     let mut root_children = child_candidates(root);
@@ -174,6 +228,9 @@ fn adopt_unowned_descendants(st: &mut ScopeState, root: i64, idx: usize) {
             clear_tombstone(st, child);
             st.stack[idx].owned.insert(child);
             st.owner.insert(child, idx);
+            if temp {
+                st.temps.insert(child);
+            }
             queue.push_back(child);
         }
     }
@@ -303,6 +360,9 @@ fn rehome(st: &mut ScopeState, handle: i64, target_idx: usize) {
     if let Some(&src_idx) = st.owner.get(&handle) {
         if src_idx == target_idx {
             return;
+        }
+        if !st.temps.is_empty() {
+            st.temps.remove(&handle); // moved on: no longer one op's temporary
         }
         if src_idx < st.stack.len() {
             st.stack[src_idx].owned.remove(&handle);
@@ -506,6 +566,13 @@ fn store_barrier_owners(container: i64, value: i64, hold: Hold, handed: &[i64]) 
             Some(v_idx) => {
                 // Owned value: it only needs to move if a newer frame owns it.
                 let Some(&c_idx) = st.owner.get(&container) else {
+                    // A temporary stored where no frame here can claim it.
+                    if hold == Hold::NotHeld
+                        && st.temps.contains(&value)
+                        && is_managed_handle(container)
+                    {
+                        disown_temps(&mut st, value);
+                    }
                     return;
                 };
                 if v_idx >= st.stack.len() {
@@ -1174,6 +1241,9 @@ pub extern "C" fn echo_runtime_scope_exit(id: i64) {
         }
         // The frame is already popped, so its set can be drained in place (no copy).
         for h in frame.owned {
+            if !st.temps.is_empty() {
+                st.temps.remove(&h);
+            }
             logical_release(&mut st, h, /*defer_heavy*/ false);
         }
     });
@@ -1393,6 +1463,7 @@ pub fn test_reset() {
         st.stack.clear();
         st.owner.clear();
         st.dead.clear();
+        st.temps.clear();
         let def = std::mem::take(&mut st.deferred);
         for h in def {
             physical_free(h);
@@ -2009,6 +2080,80 @@ mod tests {
         assert!(crate::is_live_heap(arg) && crate::is_live_heap(child));
         free_now(arg);
         free_now(child);
+        test_reset();
+    }
+
+    /// `keep(xs, "--flag")` with `xs` a list no frame owns: the temporary list
+    /// (and the literal it adopted) the caller registered is handed back to no
+    /// owner by the store, not freed when the caller's frame exits.
+    #[test]
+    fn a_temporary_stored_into_an_unowned_container_is_disowned() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        let xs = echo_runtime_list_new(); // never registered
+        echo_runtime_scope_enter(0);
+        let part = echo_runtime_list_new(); // a literal part, unowned
+        let temp = echo_runtime_list_new();
+        unsafe {
+            echo_runtime_list_push(temp, part);
+        }
+        echo_runtime_scope_register_temp(temp); // adopts `part`, marked too
+        assert!(test_is_owned(temp) && test_is_owned(part));
+        let born = free_log::seq();
+        unsafe {
+            echo_runtime_list_push(xs, temp);
+        }
+        echo_runtime_scope_exit(0);
+        for h in [temp, part] {
+            assert!(
+                !free_log::freed_since(h, born) && crate::is_live_heap(h),
+                "a temporary was freed under an unowned container"
+            );
+        }
+        free_now(part);
+        free_now(temp);
+        free_now(xs);
+        test_reset();
+    }
+
+    /// A plainly registered value keeps its owner when stored into an unowned
+    /// container (a literal under construction that is registered later), and a
+    /// temporary stored into an owned container is claimed, not disowned.
+    #[test]
+    fn only_temporaries_are_disowned_and_only_by_unowned_containers() {
+        use crate::echo_runtime_list_push;
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let owned_list = echo_runtime_list_new();
+        echo_runtime_scope_register(owned_list);
+        echo_runtime_scope_enter(1);
+        let bound = echo_runtime_list_new();
+        echo_runtime_scope_register(bound);
+        let holder = echo_runtime_list_new(); // never registered
+        let temp = echo_runtime_list_new();
+        echo_runtime_scope_register_temp(temp);
+        unsafe {
+            echo_runtime_list_push(holder, bound);
+            echo_runtime_list_push(owned_list, temp);
+        }
+        assert!(test_is_owned(bound), "a bound value lost its owner");
+        echo_runtime_scope_exit(1);
+        assert!(
+            !crate::is_live_heap(bound),
+            "the bound value's frame frees it"
+        );
+        assert!(
+            crate::is_live_heap(temp) && test_is_owned(temp),
+            "the claimed temporary lives with the container"
+        );
+        // The claim moved it on: a later unowned store does not disown it.
+        unsafe {
+            echo_runtime_list_push(holder, temp);
+        }
+        assert!(test_is_owned(temp));
+        echo_runtime_scope_exit(0);
+        assert!(!crate::is_live_heap(temp));
+        free_now(holder);
         test_reset();
     }
 

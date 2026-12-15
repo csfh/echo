@@ -233,9 +233,10 @@ fn rename_block(
             MirOp::ScopeExit { id } => {
                 cfg.blocks[bid.0 as usize].ops[i] = MirOp::ScopeExit { id };
             }
-            MirOp::ScopeRegister { value } => {
+            MirOp::ScopeRegister { value, temp } => {
                 cfg.blocks[bid.0 as usize].ops[i] = MirOp::ScopeRegister {
                     value: rewrite_expr(&value, stacks),
+                    temp,
                 };
             }
             MirOp::ScopePromote { value, target } => {

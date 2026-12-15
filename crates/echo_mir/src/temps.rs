@@ -174,7 +174,10 @@ impl<'a> Hoist<'a> {
             && self.boxes.contains(n)
             && self.uses.get(n) == Some(&1)
         {
-            self.pre.push(MirOp::ScopeRegister { value: e.clone() });
+            self.pre.push(MirOp::ScopeRegister {
+                value: e.clone(),
+                temp: true,
+            });
             return e;
         }
         self.walk(e)
@@ -268,6 +271,7 @@ impl<'a> Hoist<'a> {
         });
         self.pre.push(MirOp::ScopeRegister {
             value: MirExpr::Name(name.clone()),
+            temp: true,
         });
         MirExpr::Name(name)
     }
@@ -398,7 +402,7 @@ fn use_counts(cfg: &MirCfg) -> HashMap<String, usize> {
                 }
                 MirOp::Set { value, .. }
                 | MirOp::Eval(value)
-                | MirOp::ScopeRegister { value }
+                | MirOp::ScopeRegister { value, .. }
                 | MirOp::ScopePromote { value, .. }
                 | MirOp::ScopeDisown { value }
                 | MirOp::ScopeRelease { value } => count(value),
@@ -519,6 +523,7 @@ mod tests {
             .filter_map(|op| match op {
                 MirOp::ScopeRegister {
                     value: MirExpr::Name(n),
+                    ..
                 } => sets.get(n.as_str()).map(|v| match v {
                     MirExpr::BoxValue { value, .. } => (**value).clone(),
                     other => (*other).clone(),
@@ -606,6 +611,45 @@ mod tests {
             1,
             "{cfg:#?}"
         );
+    }
+
+    /// A temporary is registered as one (the runtime hands it back to no owner
+    /// if a callee stores it into an unowned container); a bound literal is not.
+    #[test]
+    fn temporaries_are_registered_as_temporaries() {
+        let cfg = cfg_of(
+            &format!("{G}$ f = () {{\n    $ s = \"bound\"\n    ^ g(\"arg\")\n}}\n"),
+            "f",
+        );
+        let sets: std::collections::HashMap<&str, &MirExpr> = cfg
+            .blocks
+            .iter()
+            .flat_map(|b| &b.ops)
+            .filter_map(|op| match op {
+                MirOp::Set { name, value, .. } => Some((name.as_str(), value)),
+                _ => None,
+            })
+            .collect();
+        let flag = |text: &[u8]| {
+            cfg.blocks
+                .iter()
+                .flat_map(|b| &b.ops)
+                .find_map(|op| match op {
+                    MirOp::ScopeRegister {
+                        value: MirExpr::Name(n),
+                        temp,
+                    } => match sets.get(n.as_str()).map(|v| match v {
+                        MirExpr::BoxValue { value, .. } => &**value,
+                        other => *other,
+                    }) {
+                        Some(MirExpr::StringLit { bytes }) if bytes == text => Some(*temp),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+        };
+        assert_eq!(flag(b"arg"), Some(true), "{cfg:#?}");
+        assert_eq!(flag(b"bound"), Some(false), "{cfg:#?}");
     }
 
     /// An interpolation that formats a reference stays after a call that runs

@@ -443,9 +443,10 @@ fn propagate_and_collapse(cfg: &mut MirCfg, reprs: &mut HashMap<String, MirRepr>
                 }
                 MirOp::ScopeEnter { id } => new_ops.push(MirOp::ScopeEnter { id }),
                 MirOp::ScopeExit { id } => new_ops.push(MirOp::ScopeExit { id }),
-                MirOp::ScopeRegister { value } => {
+                MirOp::ScopeRegister { value, temp } => {
                     new_ops.push(MirOp::ScopeRegister {
                         value: rewrite_names(value, &alias),
+                        temp,
                     });
                 }
                 MirOp::ScopePromote { value, target } => {
@@ -653,7 +654,7 @@ pub(crate) fn dce_pure(cfg: &mut MirCfg) -> bool {
                     }
                 }
                 MirOp::ScopeEnter { .. } | MirOp::ScopeExit { .. } => {}
-                MirOp::ScopeRegister { value }
+                MirOp::ScopeRegister { value, .. }
                 | MirOp::ScopePromote { value, .. }
                 | MirOp::ScopeDisown { value }
                 | MirOp::ScopeRelease { value } => {

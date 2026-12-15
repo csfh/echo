@@ -381,6 +381,15 @@ MIR tests in `temps.rs` show the registration itself.
   it to `xs`'s frame, as a bind does, so what the value's frame owns (`s`, or a
   literal argument `same` handed back) moves with it. An unowned root used to
   move alone and leave `s` to be freed with the block.
+- **Unowned containers:** a temp is registered as one (`ScopeRegister { temp:
+  true }`, runtime `echo_runtime_scope_register_temp`), and so is what that
+  registration adopts. A callee may store it into a container no frame owns, an
+  argument list built around a call or a bound name, or a task's result
+  (`keep(xs, "--flag")` where `keep` pushes into `xs`). No frame can claim the
+  temp there, so the store barrier hands it back to no owner, as it was before
+  temps were registered, instead of letting this frame free it under the
+  container. A temp a store moved to another frame stops being one (e26
+  `run/lifetime/022`).
 - **What does not:** function values (a native may keep one past the call), and
   floats codegen boxes implicitly (outside a `BoxValue`, such as a float inside
   a nested call's arguments): those still have no owner.

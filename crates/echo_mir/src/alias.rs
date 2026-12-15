@@ -344,7 +344,7 @@ impl<'a> Graph<'a> {
                         }
                     }
                     MirOp::Eval(value)
-                    | MirOp::ScopeRegister { value }
+                    | MirOp::ScopeRegister { value, .. }
                     | MirOp::ScopePromote { value, .. }
                     | MirOp::ScopeDisown { value }
                     | MirOp::ScopeRelease { value } => {

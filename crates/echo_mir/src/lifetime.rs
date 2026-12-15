@@ -1949,7 +1949,7 @@ mod tests {
             for op in &b.ops {
                 match op {
                     crate::MirOp::Set { value, .. } => walk_expr(value, &mut bad),
-                    crate::MirOp::ScopeRegister { value }
+                    crate::MirOp::ScopeRegister { value, .. }
                     | crate::MirOp::ScopePromote { value, .. }
                     | crate::MirOp::ScopeDisown { value }
                     | crate::MirOp::ScopeRelease { value } => walk_expr(value, &mut bad),

@@ -261,7 +261,7 @@ pub use scope::{
     echo_runtime_scope_disown, echo_runtime_scope_drain_deferred,
     echo_runtime_scope_enqueue_release, echo_runtime_scope_enter, echo_runtime_scope_exit,
     echo_runtime_scope_promote, echo_runtime_scope_promote_graph, echo_runtime_scope_register,
-    echo_runtime_scope_release,
+    echo_runtime_scope_register_temp, echo_runtime_scope_release,
 };
 
 // TCP/UDP — re-export for JIT symbol mapping (`echo_codegen`).

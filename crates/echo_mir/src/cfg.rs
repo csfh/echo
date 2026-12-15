@@ -79,6 +79,9 @@ pub enum MirOp {
     },
     ScopeRegister {
         value: MirExpr,
+        /// A temporary built for one op (`temps::own_temporaries`): if it is
+        /// stored into a container no frame owns, it goes back to no owner.
+        temp: bool,
     },
     ScopePromote {
         value: MirExpr,
@@ -335,6 +338,7 @@ fn lower_stmt(b: &mut Builder, cur: BlockId, stmt: &MirStmt, loop_ctx: LoopCtx) 
                 cur,
                 MirOp::ScopeRegister {
                     value: value.clone(),
+                    temp: false,
                 },
             );
             cur
@@ -819,6 +823,7 @@ mod tests {
             },
             MirOp::ScopeRegister {
                 value: MirExpr::Name("outer".into()),
+                temp: false,
             },
             MirOp::MatchPayload {
                 name: "inner".into(),

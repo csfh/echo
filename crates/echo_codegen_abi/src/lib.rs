@@ -236,6 +236,8 @@ pub const RT_SCOPE_ENTER: &str = "echo_runtime_scope_enter";
 pub const RT_SCOPE_EXIT: &str = "echo_runtime_scope_exit";
 /// `void echo_runtime_scope_register(int64_t handle)`
 pub const RT_SCOPE_REGISTER: &str = "echo_runtime_scope_register";
+/// Register a compiler temporary (MIR `ScopeRegister { temp: true }`).
+pub const RT_SCOPE_REGISTER_TEMP: &str = "echo_runtime_scope_register_temp";
 /// `void echo_runtime_scope_promote(int64_t handle, int64_t target_scope_id)`
 /// Graph promotion: rehomes root and every reachable alloc still owned by root's source frame.
 pub const RT_SCOPE_PROMOTE: &str = "echo_runtime_scope_promote";

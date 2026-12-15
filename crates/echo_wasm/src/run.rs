@@ -408,9 +408,13 @@ impl<'a> Machine<'a> {
                         echo_runtime::echo_runtime_scope_exit(i64::from(*id));
                         self.scopes.pop();
                     }
-                    MirOp::ScopeRegister { value } => {
+                    MirOp::ScopeRegister { value, temp } => {
                         let v = self.eval(value, env, depth)?.i64();
-                        echo_runtime::echo_runtime_scope_register(v);
+                        if *temp {
+                            echo_runtime::echo_runtime_scope_register_temp(v);
+                        } else {
+                            echo_runtime::echo_runtime_scope_register(v);
+                        }
                     }
                     MirOp::ScopePromote { value, target } => {
                         let v = self.eval(value, env, depth)?.i64();
