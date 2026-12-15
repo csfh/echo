@@ -1,0 +1,42 @@
+; Two tasks capture `s`. The first hands `s` back and is joined while the second
+; still runs; when the second finishes, `s` must stay alive for the joiner.
+/ std/io
+/ std/str
+/ std/time
+
+$ churn = () {
+    $ a = str.from_int(777777777)
+    $ b = ["xxxxxxxxxxxxx", "yyyyyyyyyyyy"]
+    ^ 1
+}
+$ start_a = (s) {
+    + a = () [s] {
+        ^ s
+    }
+    ^ a
+}
+$ start_b = (s) {
+    + b = () [s] {
+        time.sleep_ms(300)
+        ^ str.len(s)
+    }
+    ^ b
+}
+$ start = () {
+    $ s = str.cat("shared-", "text")
+    ^ [start_a(s), start_b(s)]
+}
+$ ts = start()
+$ ta = ts[0]
+$ tb = ts[1]
+time.sleep_ms(50)
+- v = ta
+io.print(v)
+- n = tb
+~ c = 0
+* c < 300 {
+    $ x = churn()
+    ~ c = c + 1
+}
+io.print(str.from_int(n))
+io.print(v)

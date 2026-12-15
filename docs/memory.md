@@ -273,9 +273,11 @@ while anything can still reach them (`crates/echo_runtime/src/scope.rs`).
   finishes, `hold_result` takes one more pin on every pinned handle the result
   reaches, before the body's own pins go; the first join drops them with
   `release_result`, which hands an orphan to the joiner instead of freeing it
-  (unowned there, like other task results). A task that is never joined drops
-  them when its handle is freed, and the orphans are freed then (e26
-  `run/task/021`).
+  (unowned there, like other task results). It also stops being an orphan, so
+  a sibling task that captured the same value and finishes later does not free
+  it with its last unpin either. A task that is never joined drops its holds
+  when its handle is freed, and the orphans are freed then (e26 `run/task/021`,
+  `run/task/022`).
 - **Late stores into a pinned container.** A task reads its captures after the spawn
   returns, so a value the spawner stores into a pinned container *later* is reachable
   from the task without having been pinned at spawn time, and the frame that owns it

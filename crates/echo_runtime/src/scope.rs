@@ -913,8 +913,9 @@ pub(crate) fn hold_result(result: i64) -> Vec<i64> {
 }
 
 /// Drop the pins [`hold_result`] took, at the join. A held value whose owner
-/// already let go is not freed: the joiner has it now, unowned like any value a
-/// task returns. Values stored into it late go as in [`unpin_task`].
+/// already let go is no longer an orphan: the joiner has it now, unowned like any
+/// value a task returns, so neither this unpin nor a later one by another task
+/// that captured it frees it. Values stored into it late go as in [`unpin_task`].
 #[cfg(any(feature = "host-io", test))]
 pub(crate) fn release_result(held: &[i64]) {
     unpin(held, &held.iter().copied().collect());
@@ -932,6 +933,10 @@ fn unpin(pins: &[i64], keep: &HandleSet) {
             let Some(pin) = table.get_mut(&h) else {
                 continue;
             };
+            if keep.contains(&h) {
+                // The joiner has it now: another task's last unpin must not free it.
+                pin.orphan = false;
+            }
             pin.count -= 1;
             if pin.count == 0 {
                 let Some(gone) = table.remove(&h) else {
@@ -2004,6 +2009,31 @@ mod tests {
         assert!(crate::is_live_heap(arg) && crate::is_live_heap(child));
         free_now(arg);
         free_now(child);
+        test_reset();
+    }
+
+    /// Two tasks captured `s`; the first returns it and is joined while the second
+    /// still runs. The second's last unpin must not free what the joiner now holds.
+    #[test]
+    fn a_joined_result_is_not_freed_by_another_tasks_unpin() {
+        test_reset();
+        echo_runtime_scope_enter(0);
+        let s = echo_runtime_list_new();
+        echo_runtime_scope_register(s);
+        let born = free_log::seq();
+        let first = pin_for_task(&[s]);
+        let second = pin_for_task(&[s]);
+        echo_runtime_scope_exit(0); // `s` is an orphan, held by both tasks
+
+        let held = hold_result(s); // the first task returns it
+        unpin_task(&first);
+        release_result(&held); // joined; the second task still runs
+        unpin_task(&second); // the second task finishes
+        assert!(
+            !free_log::freed_since(s, born),
+            "another task's unpin freed the joined result"
+        );
+        free_now(s);
         test_reset();
     }
 
