@@ -16,6 +16,9 @@
    running executable's path, size and mtime) is in every key, so there is no
    version number to bump. (Until 2026-12-11 hand-bumped component versions
    were keyed instead, and a MIR fix kept serving the old IR; they were removed.)
+   If the executable cannot be read (no `/proc`, or the binary was replaced
+   after the process started), the id is unique to that process
+   (`unknown-<hash>`), so an unidentified compiler never shares artifacts.
 4. **No PHP / Composer.** Project metadata is Echo-only;
    package roots follow [`modules.md`](modules.md) / [`stdlib.md`](stdlib.md).
 5. **Hosts stay thin.** `xo` and LSP call these crates; they do not reimplement

@@ -22,8 +22,12 @@ pub fn crate_name() -> &'static str {
 /// `xo run` kept serving IR from the previous compiler (a program printed
 /// `tick` twice after the fix that makes it print once). Keying every phase on
 /// the executable itself makes any rebuild a fresh cache generation; old
-/// generations are what `xo cache gc` removes. Hosts without an executable
-/// (wasm) report `unknown` and keep the version-only key.
+/// generations are what `xo cache gc` removes.
+///
+/// When the executable cannot be read (no `/proc`, or the binary was replaced
+/// after this process started, as with a long-running `xo lsp` during
+/// `cargo build`), the id is unique to this process, so an unidentified
+/// compiler never shares artifacts with another one.
 #[must_use]
 pub fn compiler_build_id() -> &'static str {
     static ID: OnceLock<String> = OnceLock::new();
@@ -43,9 +47,23 @@ pub fn compiler_build_id() -> &'static str {
                 h.update(modified.to_le_bytes());
                 hex16(&h.finalize())
             }
-            _ => "unknown".to_string(),
+            _ => unidentified_build_id(),
         }
     })
+}
+
+/// Process-unique id for a compiler whose executable cannot be identified.
+fn unidentified_build_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut h = Sha256::new();
+    h.update(std::process::id().to_le_bytes());
+    h.update(started.to_le_bytes());
+    h.update(seq.to_le_bytes());
+    format!("unknown-{}", hex16(&h.finalize()))
 }
 
 fn hex16(bytes: &[u8]) -> String {
@@ -178,6 +196,15 @@ mod tests {
         assert_eq!(id.len(), 16, "{id}");
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
         assert_eq!(id, compiler_build_id(), "stable within one process");
+    }
+
+    #[test]
+    fn unidentified_compilers_never_share_a_build_id() {
+        let a = unidentified_build_id();
+        let b = unidentified_build_id();
+        assert!(a.starts_with("unknown-"), "{a}");
+        assert_ne!(a, "unknown");
+        assert_ne!(a, b, "each unidentified compiler gets its own generation");
     }
 
     #[test]
