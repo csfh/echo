@@ -8,6 +8,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use echo_fingerprint::{ArtifactPhase, Fingerprint, PhaseFingerprint, phase_fingerprint};
 
@@ -134,16 +135,44 @@ impl PhaseCacheKey {
     }
 }
 
+/// Stamps of other compiler builds a phase keeps beside the live one, newest
+/// first: switching between two builds (a baseline and a candidate) keeps both
+/// warm, and older ones go when a new build first writes.
+pub const KEPT_OLD_GENERATIONS: usize = 1;
+
+/// Default byte budget for one phase's live generation (4 GiB). Override with
+/// `XO_CACHE_MAX_MB`.
+pub const DEFAULT_PHASE_BUDGET: u64 = 4 << 30;
+
 /// Filesystem-backed artifact store.
+///
+/// The store bounds itself as it writes (`docs/incremental.md` § Bounds): the
+/// first write of a new compiler build drops all but [`KEPT_OLD_GENERATIONS`]
+/// older stamps, and a phase's live generation over its budget drops its least
+/// recently used blobs. Another `xo` reading a dropped blob sees a miss.
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {
     layout: CacheLayout,
+    budget: u64,
 }
 
 impl ArtifactStore {
+    /// A store with the budget from `XO_CACHE_MAX_MB`, else
+    /// [`DEFAULT_PHASE_BUDGET`].
     #[must_use]
     pub fn new(layout: CacheLayout) -> Self {
-        Self { layout }
+        let budget = std::env::var("XO_CACHE_MAX_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(DEFAULT_PHASE_BUDGET, |mb| mb.saturating_mul(1 << 20));
+        Self { layout, budget }
+    }
+
+    /// Bytes one phase's live generation may hold before eviction.
+    #[must_use]
+    pub fn with_budget(mut self, bytes: u64) -> Self {
+        self.budget = bytes;
+        self
     }
 
     #[must_use]
@@ -151,10 +180,12 @@ impl ArtifactStore {
         &self.layout
     }
 
-    /// Write bytes for `key`. Creates layout dirs as needed.
+    /// Write bytes for `key`. Creates layout dirs as needed, then keeps the
+    /// phase within its bounds (best effort: a failed trim is not an error).
     pub fn put(&self, key: &PhaseCacheKey, bytes: &[u8]) -> io::Result<PathBuf> {
         self.layout.ensure()?;
         let path = self.blob_path(key);
+        let new_generation = path.parent().is_some_and(|g| !g.is_dir());
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -165,16 +196,75 @@ impl ArtifactStore {
         ));
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, &path)?;
+        if new_generation {
+            let _ = self.drop_old_generations(key.phase);
+        }
+        let _ = self.trim_to_budget(key.phase, &path);
         Ok(path)
     }
 
-    /// Read bytes if present.
+    /// Read bytes if present. A hit marks the blob used, for eviction order.
     pub fn get(&self, key: &PhaseCacheKey) -> io::Result<Option<Vec<u8>>> {
         let path = self.blob_path(key);
         if !path.exists() {
             return Ok(None);
         }
-        Ok(Some(fs::read(path)?))
+        let bytes = fs::read(&path)?;
+        let _ = touch(&path);
+        Ok(Some(bytes))
+    }
+
+    /// Remove `phase`'s stamps from other compiler builds except the
+    /// [`KEPT_OLD_GENERATIONS`] most recently written.
+    fn drop_old_generations(&self, phase: ArtifactPhase) -> io::Result<()> {
+        let live = self.layout.generation_dir(phase);
+        let mut old = Vec::new();
+        for entry in fs::read_dir(self.layout.phase_dir(phase))? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() && path != live {
+                let stamp = entry
+                    .metadata()?
+                    .modified()
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                old.push((stamp, path));
+            }
+        }
+        old.sort_by_key(|o| std::cmp::Reverse(o.0));
+        for (_, path) in old.into_iter().skip(KEPT_OLD_GENERATIONS) {
+            fs::remove_dir_all(path)?;
+        }
+        Ok(())
+    }
+
+    /// Evict `phase`'s least recently used live blobs (oldest modification
+    /// time: written or last hit) until the generation fits the budget. The
+    /// blob just written stays, even if it alone is over.
+    fn trim_to_budget(&self, phase: ArtifactPhase, keep: &Path) -> io::Result<()> {
+        let mut blobs = Vec::new();
+        let mut total = 0u64;
+        for entry in fs::read_dir(self.layout.generation_dir(phase))? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_file() {
+                total += meta.len();
+                let used = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                blobs.push((used, meta.len(), entry.path()));
+            }
+        }
+        if total <= self.budget {
+            return Ok(());
+        }
+        blobs.sort_by_key(|b| b.0);
+        for (_, len, path) in blobs {
+            if total <= self.budget {
+                break;
+            }
+            if path != keep && fs::remove_file(&path).is_ok() {
+                total -= len;
+            }
+        }
+        Ok(())
     }
 
     /// True if a blob exists for `key`.
@@ -265,6 +355,14 @@ pub struct GcReport {
     pub blobs_removed: usize,
     pub bytes_removed: u64,
     pub dirs_removed: usize,
+}
+
+/// Mark a blob used now (its modification time orders eviction).
+fn touch(path: &Path) -> io::Result<()> {
+    fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(SystemTime::now())
 }
 
 fn remove_file_counted(path: &Path, report: &mut GcReport) -> io::Result<()> {
@@ -446,6 +544,65 @@ mod tests {
         assert_eq!(parse_n, 1);
 
         store.layout().clean().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The first write of a new compiler build keeps the newest older stamp
+    /// and drops the rest.
+    #[test]
+    fn a_new_generation_drops_all_but_the_newest_old_one() {
+        let root = temp_project();
+        let layout = CacheLayout::for_project(&root);
+        let parse_dir = layout.phase_dir(ArtifactPhase::Parse);
+        let mut old = Vec::new();
+        for (i, name) in ["oldest", "older", "newest"].iter().enumerate() {
+            let dir = parse_dir.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("blob.bin"), b"x").unwrap();
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 * (i as u64 + 1));
+            fs::File::open(&dir).unwrap().set_modified(at).unwrap();
+            old.push(dir);
+        }
+        let store = ArtifactStore::new(layout).with_budget(u64::MAX);
+        let key = PhaseCacheKey::for_source(ArtifactPhase::Parse, b"$ x = 1\n", &[]);
+        store.put(&key, b"live").unwrap();
+        assert!(store.contains(&key));
+        assert!(!old[0].exists() && !old[1].exists(), "older stamps stay");
+        assert!(old[2].exists(), "the newest old stamp was dropped");
+        // A second write to the live generation drops nothing more.
+        let key2 = PhaseCacheKey::for_source(ArtifactPhase::Parse, b"$ y = 2\n", &[]);
+        store.put(&key2, b"live2").unwrap();
+        assert!(old[2].exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Over budget, the least recently used blobs go first; a hit counts as a
+    /// use, and the blob just written stays.
+    #[test]
+    fn over_budget_the_least_recently_used_blobs_go() {
+        let root = temp_project();
+        let store = ArtifactStore::new(CacheLayout::for_project(&root)).with_budget(25);
+        let key = |s: &str| PhaseCacheKey::for_source(ArtifactPhase::Codegen, s.as_bytes(), &[]);
+        let (a, b, c) = (key("a"), key("b"), key("c"));
+        let past = |secs| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        store.put(&a, &[0; 10]).unwrap();
+        store.put(&b, &[0; 10]).unwrap();
+        for (k, at) in [(&a, 1000), (&b, 2000)] {
+            fs::File::options()
+                .write(true)
+                .open(store.blob_path(k))
+                .unwrap()
+                .set_modified(past(at))
+                .unwrap();
+        }
+        store.get(&a).unwrap().unwrap(); // `a` is now the most recently used
+        store.put(&c, &[0; 10]).unwrap(); // 30 bytes > 25: evict `b`
+        assert!(store.contains(&a) && store.contains(&c));
+        assert!(!store.contains(&b), "the least recently used blob stayed");
+        // A blob larger than the budget still lands.
+        let big = key("big");
+        store.put(&big, &[0; 40]).unwrap();
+        assert!(store.contains(&big));
         let _ = fs::remove_dir_all(&root);
     }
 

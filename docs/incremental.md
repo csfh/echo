@@ -43,6 +43,23 @@ compiler build). Source extras stay in the blob file name. `xo cache gc`
 deletes other stamps, leftover files in a phase root (pre-v2 flat layout), and
 `.xo/tmp` leftovers. `xo cache clean` still removes the whole `.xo` tree.
 
+### Bounds
+
+The store keeps itself bounded as it writes (`ArtifactStore::put`), so the
+cache does not grow with every compiler rebuild (each build is a new stamp;
+before this, 195 stale stamps had piled up to 600 GB in this repo):
+
+- **Old stamps:** the first write of a new compiler build removes that phase's
+  other stamps except the most recently written one (`KEPT_OLD_GENERATIONS`),
+  so switching between a baseline and a candidate `xo` keeps both warm.
+- **Size:** a phase's live stamp is capped at 4 GiB (`DEFAULT_PHASE_BUDGET`;
+  `XO_CACHE_MAX_MB` overrides it). Over the cap, the least recently used blobs
+  go first: modification time, which a hit refreshes. The blob just written
+  stays even if it alone is over.
+
+Another `xo` that loses a blob this way sees a cache miss and rebuilds. `xo
+cache gc` still removes every other stamp at once.
+
 CLI:
 
 ```bash
@@ -65,7 +82,8 @@ xo cache gc     [--path DIR]   # DIR is the project root; a file walks to Cargo.
   `compiler_build_id`.
 - `echo_cache`: `CacheLayout::for_project` → `.xo`,
   `PhaseCacheKey::for_source(phase, bytes, extra)`,
-  `ArtifactStore::put` / `get` / `contains` / `phase_counts` / `gc`,
+  `ArtifactStore::put` / `get` / `contains` / `phase_counts` / `gc`
+  (`put` keeps the cache within § Bounds),
   `project_root_for` (`Cargo.toml` / `.git` walk).
 
 ## Milestones

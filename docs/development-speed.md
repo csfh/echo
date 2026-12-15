@@ -70,6 +70,7 @@ Design and milestones: [`incremental.md`](incremental.md). **Only `.xo/` trees**
 | Path | Role |
 |------|------|
 | `{project}/.xo/cache/` | IR / check / AOT artifacts (fingerprint keys) — **not** package downloads |
+| **`$XO_CACHE_MAX_MB`** | Byte budget per phase of the project cache (default 4096); older compiler stamps are dropped on their own (`docs/incremental.md` § Bounds) |
 | **`$XO_HOME`** | User `.xo` root: `$XO_HOME` → else `$XDG_CACHE_HOME/.xo` → else `~/.cache/.xo` |
 | `$XO_HOME/packages/<id>/<version>/` | **Package cache** — always install here (`xo get` / deps) |
 
