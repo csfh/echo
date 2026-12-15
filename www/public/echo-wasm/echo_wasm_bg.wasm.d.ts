@@ -14,6 +14,7 @@ export const echo_runtime_range_new: (a: bigint, b: bigint) => bigint;
 export const echo_runtime_fn_new: (a: bigint, b: bigint) => bigint;
 export const echo_runtime_scope_enter: (a: bigint) => void;
 export const echo_runtime_scope_register: (a: bigint) => void;
+export const echo_runtime_scope_register_temp: (a: bigint) => void;
 export const echo_runtime_scope_promote: (a: bigint, b: bigint) => void;
 export const echo_runtime_scope_disown: (a: bigint) => void;
 export const echo_runtime_scope_release: (a: bigint) => void;
