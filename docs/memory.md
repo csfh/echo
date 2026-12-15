@@ -382,12 +382,15 @@ MIR tests in `temps.rs` show the registration itself.
 - **What does not:** function values (a native may keep one past the call), and
   floats codegen boxes implicitly (outside a `BoxValue`, such as a float inside
   a nested call's arguments): those still have no owner.
-- **Loop conditions:** a `*` condition that can allocate or call is tested at
-  the top of the body, inside the iteration's scope (`inject_lifetime` runs
-  `* c { … }` as `* { ? c { } | { < } … }`), so what it builds is freed every
-  iteration. In the loop header it ran in the loop's outer frame and piled up
-  until the loop ended, call results included (1M iterations of
-  `* i < n && str.len("abcdef") > 2`: 105 MB before, 8 MB now).
+- **Loop conditions:** a `*` condition that builds a value in place (a literal,
+  list, struct, range or interpolation anywhere inside it) is tested at the top
+  of the body, inside the iteration's scope (`inject_lifetime` runs `* c { … }`
+  as `* { ? c { } | { < } … }`), so what it builds is freed every iteration. In
+  the loop header it ran in the loop's outer frame and piled up until the loop
+  ended (1M iterations of `* i < n && str.len("abcdef") > 2`: 105 MB before,
+  4 MB now). A condition that only calls (`* i < list.len(xs)`) stays in the
+  header, where a scope would cost every iteration an enter and exit; a heap
+  value such a call returns still piles up until the loop ends.
 
 Measured on mentat (`-O2`, release runtime). Growth per request on one
 pipelined connection: PING 650 B → 0, GET 1150 B → 0, SET 1400 B → 127 B (the

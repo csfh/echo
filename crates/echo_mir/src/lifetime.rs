@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::scalars::Place;
-use crate::{BodyTypes, MirExpr, MirStmt, StrPart};
+use crate::{BodyTypes, CallTarget, MirExpr, MirStmt, StrPart};
 
 /// Function root scope id.
 pub const ROOT_SCOPE: u32 = 0;
@@ -260,11 +260,14 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx) -> Vec<MirStmt> {
             }]
         }
         MirStmt::Loop { cond, body } => {
-            // A condition that can allocate or call is evaluated inside the
-            // iteration scope (`* c { … }` runs as `* { ? c { } | { < } … }`), so
-            // what it builds is freed every iteration. In the loop header it ran
-            // in the outer frame and piled up until the loop ended.
-            if let Some(c) = cond.as_ref().filter(|c| expr_may_own(c)) {
+            // A condition that builds a value in place (`* f(p, "\r\n") >= 0`) is
+            // evaluated inside the iteration scope (`* c { … }` runs as
+            // `* { ? c { } | { < } … }`), so its temporaries are freed every
+            // iteration; in the loop header they piled up in the outer frame until
+            // the loop ended. A condition that only calls (`* i < list.len(xs)`)
+            // stays in the header: the per-iteration scope would cost it a runtime
+            // enter and exit for nothing.
+            if let Some(c) = cond.as_ref().filter(|c| builds_in_place(c)) {
                 let test = MirStmt::If {
                     arms: vec![(c.clone(), Vec::new())],
                     else_body: Some(vec![MirStmt::Break]),
@@ -643,6 +646,44 @@ fn stmt_may_own(s: &MirStmt) -> bool {
     }
 }
 
+/// Does `e` construct a heap value itself somewhere inside (a literal, list,
+/// struct, range or interpolation), as opposed to only calling?
+fn builds_in_place(e: &MirExpr) -> bool {
+    match e {
+        MirExpr::ListLit(_)
+        | MirExpr::StructLit { .. }
+        | MirExpr::StringLit { .. }
+        | MirExpr::StringInterp { .. }
+        | MirExpr::BytesLit { .. }
+        | MirExpr::BytesInterp { .. }
+        | MirExpr::LocatorLit { .. }
+        | MirExpr::LocatorInterp { .. }
+        | MirExpr::Range { .. } => true,
+        MirExpr::Call { target, args, .. } => {
+            matches!(target, CallTarget::Indirect { callee } if builds_in_place(callee))
+                || args.iter().any(builds_in_place)
+        }
+        MirExpr::PrimCall { args, .. } => args.iter().any(builds_in_place),
+        MirExpr::Unary { expr, .. }
+        | MirExpr::Cast { expr, .. }
+        | MirExpr::UnboxValue { value: expr, .. }
+        | MirExpr::BoxValue { value: expr, .. }
+        | MirExpr::StructTypeIs { value: expr, .. }
+        | MirExpr::FieldGet { base: expr, .. } => builds_in_place(expr),
+        MirExpr::Binary { left, right, .. } => builds_in_place(left) || builds_in_place(right),
+        MirExpr::Index { base, index } => builds_in_place(base) || builds_in_place(index),
+        MirExpr::Name(_)
+        | MirExpr::FnValue { .. }
+        | MirExpr::ConstI64(_)
+        | MirExpr::ConstI32(_)
+        | MirExpr::ConstInt { .. }
+        | MirExpr::ConstBool(_)
+        | MirExpr::ConstF64(_)
+        | MirExpr::ConstF32(_)
+        | MirExpr::ConstDuration(_) => false,
+    }
+}
+
 /// Does evaluating `e` allocate or call (and so possibly hand back a handle)?
 fn expr_may_own(e: &MirExpr) -> bool {
     match e {
@@ -817,7 +858,7 @@ pub fn expr_is_managed(e: &MirExpr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CallTarget, MirRetShape, structured_to_cfg};
+    use crate::{MirRetShape, structured_to_cfg};
 
     fn walk_promotes(stmts: &[MirStmt], out: &mut Vec<(String, u32)>) {
         for s in stmts {
@@ -1443,8 +1484,9 @@ mod tests {
         );
     }
 
-    /// A condition that calls is tested inside the iteration scope, so what it
-    /// builds is freed each iteration; a condition over names stays in the header.
+    /// A condition that builds a literal is tested inside the iteration scope, so
+    /// what it builds is freed each iteration; one over names or only calling
+    /// stays in the header.
     #[test]
     fn an_owning_loop_condition_runs_in_the_iteration_scope() {
         let call = MirExpr::Call {
@@ -1479,18 +1521,29 @@ mod tests {
             "test first, inside the iteration scope: {body:?}"
         );
 
-        let out = inject_lifetime(
-            vec![MirStmt::Loop {
-                cond: Some(MirExpr::Name("go".into())),
-                body: vec![],
-            }],
-            &BodyTypes::default(),
-        );
-        assert!(
-            out.iter()
-                .any(|s| matches!(s, MirStmt::Loop { cond: Some(_), .. })),
-            "{out:?}"
-        );
+        // Over names, or only calling: the condition stays in the header.
+        let only_calls = MirExpr::Call {
+            target: CallTarget::Function {
+                module_path: "t.echo".into(),
+                name: "more".into(),
+            },
+            args: vec![MirExpr::Name("xs".into())],
+            ret: MirRetShape::Plain,
+        };
+        for cond in [MirExpr::Name("go".into()), only_calls] {
+            let out = inject_lifetime(
+                vec![MirStmt::Loop {
+                    cond: Some(cond),
+                    body: vec![],
+                }],
+                &BodyTypes::default(),
+            );
+            assert!(
+                out.iter()
+                    .any(|s| matches!(s, MirStmt::Loop { cond: Some(_), .. })),
+                "{out:?}"
+            );
+        }
     }
 
     #[test]
