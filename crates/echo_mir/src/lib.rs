@@ -33,7 +33,7 @@ use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_hir::{
     HirBody, HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirModule, HirStmt, RECV_PARAM,
 };
-use echo_semantics::{ConstValue, ReturnShape, Type, TypeTable};
+use echo_semantics::{BindingKind, ConstValue, ReturnShape, Type, TypeTable};
 use echo_std::{is_runtime_module_path, runtime_native_symbol};
 
 /// Stable crate identity for workspace linkage checks.
@@ -414,6 +414,24 @@ pub struct ModuleLowerInput {
     pub types: TypeTable,
 }
 
+impl ModuleLowerInput {
+    /// The export spelling of an entry bind, when it is exported. Entry binds
+    /// carry their definition's local name, which differs from the spelling when
+    /// an earlier block in the module root reused it (`x` then `x.<offset>`).
+    fn export_spelling(&self, local: &str) -> Option<&str> {
+        self.exports
+            .iter()
+            .find(|spelling| {
+                self.types
+                    .resolution
+                    .root_binding(spelling)
+                    .and_then(|id| self.types.resolution.definition(id))
+                    .map_or_else(|| local == spelling.as_str(), |d| d.local_name() == local)
+            })
+            .map(String::as_str)
+    }
+}
+
 /// Read-only context shared by the lowering functions of one module body.
 #[derive(Clone, Copy)]
 struct Lower<'a> {
@@ -547,9 +565,9 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
         }
         for stmt in &m.hir.entry {
             if let HirStmt::Bind { name, .. } = stmt {
-                if m.exports.iter().any(|e| e == name) {
+                if let Some(spelling) = m.export_spelling(name) {
                     fn_shapes.insert(
-                        (m.path.clone(), value_getter_name(name)),
+                        (m.path.clone(), value_getter_name(spelling)),
                         MirRetShape::Plain,
                     );
                 }
@@ -635,10 +653,10 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 leader, name, init, ..
             } = stmt
             {
-                if !m.exports.iter().any(|e| e == name) {
+                let Some(spelling) = m.export_spelling(name) else {
                     continue;
-                }
-                let getter = value_getter_name(name);
+                };
+                let getter = value_getter_name(spelling);
                 let value = if *leader == echo_ast::BindLeader::Hash {
                     if let Some(v) = const_env.get(name) {
                         const_to_mir(v)
@@ -1712,24 +1730,41 @@ fn unbox_typed_float(e: &HirExpr, types: &TypeTable, lowered: MirExpr) -> MirExp
     }
 }
 
+/// Point each `{name}` at its definition's local name and bake in the ones that
+/// name `#` constants. Matching constants by spelling would read the wrong value
+/// for a same-spelled block local or parameter, or miss a renamed constant
+/// (`N.<offset>`).
 fn resolve_interpolation(
-    mut value: MirExpr,
+    value: MirExpr,
     types: &TypeTable,
     span: echo_source::Span,
-) -> MirExpr {
-    if let MirExpr::StringInterp { parts }
-    | MirExpr::BytesInterp { parts }
-    | MirExpr::LocatorInterp { parts } = &mut value
-    {
-        for part in parts {
-            if let StrPart::Name(name) = part {
-                if let Some(d) = types.resolution.interpolation(span, name) {
-                    *name = d.local_name();
+    const_env: &HashMap<String, ConstValue>,
+) -> Result<MirExpr, String> {
+    let localize = |parts: Vec<StrPart>| -> Vec<StrPart> {
+        let parts = parts
+            .into_iter()
+            .map(|part| {
+                let StrPart::Name(name) = part else {
+                    return part;
+                };
+                let d = types.resolution.interpolation(span, &name);
+                let local = d.map_or(name, |d| d.local_name());
+                let names_const = d.is_none_or(|d| d.binding == BindingKind::Const);
+                match const_env.get(&local).filter(|_| names_const) {
+                    Some(v) => StrPart::Lit(v.interp_bytes()),
+                    None => StrPart::Name(local),
                 }
-            }
-        }
+            })
+            .collect();
+        // Merge the baked-in constants with their neighbouring literal text.
+        fold_rich_parts(parts, &HashMap::new())
+    };
+    match value {
+        MirExpr::StringInterp { parts } => Ok(string_from_parts(localize(parts))),
+        MirExpr::BytesInterp { parts } => Ok(bytes_from_parts(localize(parts))),
+        MirExpr::LocatorInterp { parts } => locator_from_parts(localize(parts)),
+        other => Ok(other),
     }
-    value
 }
 
 fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> Option<MirExpr> {
@@ -1745,7 +1780,12 @@ fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> O
     } = *cx;
     match &e.kind {
         HirExprKind::Name(n) => {
-            if let Some(v) = const_env.get(n) {
+            // A parameter may reuse a constant's spelling and has its own ID.
+            let names_const = types
+                .resolution
+                .at(e.span)
+                .is_none_or(|d| d.binding == BindingKind::Const);
+            if let Some(v) = const_env.get(n).filter(|_| names_const) {
                 return Some(const_to_mir(v));
             }
             Some(MirExpr::Name(n.clone()))
@@ -1769,41 +1809,52 @@ fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> O
             _ => Some(MirExpr::ConstF64(*value)),
         },
         HirExprKind::Bool(b) => Some(MirExpr::ConstBool(*b)),
-        HirExprKind::StringLit { kind, raw } => match decode_string_to_mir(*kind, raw, const_env) {
-            Ok(value) => Some(resolve_interpolation(value, types, e.span)),
-            Err(msg) => {
-                diags.push(
-                    Diagnostic::error(msg)
-                        .with_code("cg-string")
-                        .with_span(e.span),
-                );
-                None
+        HirExprKind::StringLit { kind, raw } => {
+            match decode_string_to_mir(*kind, raw, &HashMap::new())
+                .and_then(|value| resolve_interpolation(value, types, e.span, const_env))
+            {
+                Ok(value) => Some(value),
+                Err(msg) => {
+                    diags.push(
+                        Diagnostic::error(msg)
+                            .with_code("cg-string")
+                            .with_span(e.span),
+                    );
+                    None
+                }
             }
-        },
-        HirExprKind::BytesLit { kind, raw } => match decode_bytes_to_mir(*kind, raw, const_env) {
-            Ok(value) => Some(resolve_interpolation(value, types, e.span)),
-            Err(msg) => {
-                diags.push(
-                    Diagnostic::error(msg)
-                        .with_code("cg-bytes")
-                        .with_span(e.span),
-                );
-                None
+        }
+        HirExprKind::BytesLit { kind, raw } => {
+            match decode_bytes_to_mir(*kind, raw, &HashMap::new())
+                .and_then(|value| resolve_interpolation(value, types, e.span, const_env))
+            {
+                Ok(value) => Some(value),
+                Err(msg) => {
+                    diags.push(
+                        Diagnostic::error(msg)
+                            .with_code("cg-bytes")
+                            .with_span(e.span),
+                    );
+                    None
+                }
             }
-        },
+        }
         HirExprKind::Duration { nanos } => Some(MirExpr::ConstDuration(*nanos)),
-        HirExprKind::LocatorLit { kind, raw } => match decode_locator_to_mir(*kind, raw, const_env)
-        {
-            Ok(value) => Some(resolve_interpolation(value, types, e.span)),
-            Err(msg) => {
-                diags.push(
-                    Diagnostic::error(msg)
-                        .with_code("cg-locator")
-                        .with_span(e.span),
-                );
-                None
+        HirExprKind::LocatorLit { kind, raw } => {
+            match decode_locator_to_mir(*kind, raw, &HashMap::new())
+                .and_then(|value| resolve_interpolation(value, types, e.span, const_env))
+            {
+                Ok(value) => Some(value),
+                Err(msg) => {
+                    diags.push(
+                        Diagnostic::error(msg)
+                            .with_code("cg-locator")
+                            .with_span(e.span),
+                    );
+                    None
+                }
             }
-        },
+        }
         HirExprKind::Unary { op, expr } => Some(MirExpr::Unary {
             op: *op,
             expr: Box::new(lower_expr(expr, cx, diags)?),
@@ -2407,16 +2458,10 @@ fn decode_string_to_mir(
         StringKind::Pure => Ok(MirExpr::StringLit {
             bytes: decode_pure(raw)?,
         }),
-        StringKind::Rich => {
-            let folded = fold_rich_parts(decode_rich_parts(raw)?, const_env);
-            if folded.iter().any(|p| matches!(p, StrPart::Name(_))) {
-                Ok(MirExpr::StringInterp { parts: folded })
-            } else {
-                Ok(MirExpr::StringLit {
-                    bytes: parts_to_bytes(&folded),
-                })
-            }
-        }
+        StringKind::Rich => Ok(string_from_parts(fold_rich_parts(
+            decode_rich_parts(raw)?,
+            const_env,
+        ))),
     }
 }
 
@@ -2431,16 +2476,10 @@ fn decode_bytes_to_mir(
         StringKind::Pure => Ok(MirExpr::BytesLit {
             bytes: decode_pure(inner)?,
         }),
-        StringKind::Rich => {
-            let folded = fold_rich_parts(decode_rich_parts(inner)?, const_env);
-            if folded.iter().any(|p| matches!(p, StrPart::Name(_))) {
-                Ok(MirExpr::BytesInterp { parts: folded })
-            } else {
-                Ok(MirExpr::BytesLit {
-                    bytes: parts_to_bytes(&folded),
-                })
-            }
-        }
+        StringKind::Rich => Ok(bytes_from_parts(fold_rich_parts(
+            decode_rich_parts(inner)?,
+            const_env,
+        ))),
     }
 }
 
@@ -2459,16 +2498,42 @@ fn decode_locator_to_mir(
             Ok(MirExpr::LocatorLit { text })
         }
         StringKind::Rich => {
-            let folded = fold_rich_parts(decode_rich_parts(inner)?, const_env);
-            if folded.iter().any(|p| matches!(p, StrPart::Name(_))) {
-                Ok(MirExpr::LocatorInterp { parts: folded })
-            } else {
-                let text = String::from_utf8(parts_to_bytes(&folded))
-                    .map_err(|_| "locator payload is not UTF-8".to_string())?;
-                Ok(MirExpr::LocatorLit { text })
-            }
+            locator_from_parts(fold_rich_parts(decode_rich_parts(inner)?, const_env))
         }
     }
+}
+
+fn has_live_part(parts: &[StrPart]) -> bool {
+    parts.iter().any(|p| matches!(p, StrPart::Name(_)))
+}
+
+fn string_from_parts(parts: Vec<StrPart>) -> MirExpr {
+    if has_live_part(&parts) {
+        MirExpr::StringInterp { parts }
+    } else {
+        MirExpr::StringLit {
+            bytes: parts_to_bytes(&parts),
+        }
+    }
+}
+
+fn bytes_from_parts(parts: Vec<StrPart>) -> MirExpr {
+    if has_live_part(&parts) {
+        MirExpr::BytesInterp { parts }
+    } else {
+        MirExpr::BytesLit {
+            bytes: parts_to_bytes(&parts),
+        }
+    }
+}
+
+fn locator_from_parts(parts: Vec<StrPart>) -> Result<MirExpr, String> {
+    if has_live_part(&parts) {
+        return Ok(MirExpr::LocatorInterp { parts });
+    }
+    let text = String::from_utf8(parts_to_bytes(&parts))
+        .map_err(|_| "locator payload is not UTF-8".to_string())?;
+    Ok(MirExpr::LocatorLit { text })
 }
 
 fn strip_prefix_token<'a>(prefix: u8, what: &str, raw: &'a str) -> Result<&'a str, String> {
@@ -3156,6 +3221,10 @@ mod tests {
 
     /// Lower one checked source file the way the pipeline does.
     fn lower_checked(src: &str) -> LoweredProgram {
+        lower_checked_exporting(src, &[])
+    }
+
+    fn lower_checked_exporting(src: &str, exports: &[&str]) -> LoweredProgram {
         let mut map = echo_source::SourceMap::new();
         let id = map.add("t.echo", src);
         let file = echo_parser::parse(map.get(id).unwrap()).file.expect("ast");
@@ -3166,9 +3235,79 @@ mod tests {
             hir: echo_hir::lower_file(&file, &HashSet::new(), &types.resolution),
             types,
             imports: HashMap::new(),
-            exports: vec![],
+            exports: exports.iter().map(|e| (*e).to_string()).collect(),
         };
         lower_program(path, &[input])
+    }
+
+    /// An earlier block in the module root used the exported spellings, so the
+    /// top-level definitions carry renamed local names; the getters still exist
+    /// under the export spelling and read the top-level values.
+    #[test]
+    fn exports_name_their_root_definitions_after_a_block_reuses_the_spelling() {
+        let lowered = lower_checked_exporting(
+            "? 3 > 1 {\n    $ x = 1\n    $ K = 2\n}\n$ x = 2\n# K = 7\n",
+            &["x", "K"],
+        );
+        assert_eq!(lowered.diagnostics.error_count(), 0);
+        let getter = |name: &str| {
+            let f = lowered
+                .program
+                .functions
+                .iter()
+                .find(|f| f.name == value_getter_name(name))
+                .unwrap_or_else(|| panic!("missing getter for {name}"));
+            format!("{:?}", f.body)
+        };
+        assert_eq!(getter("x"), "[ReturnOk(ConstI64(2), None)]");
+        assert_eq!(getter("K"), "[ReturnOk(ConstI64(7), None)]");
+    }
+
+    /// Interpolated names resolve to their definitions before `#` constants are
+    /// baked in, so a renamed constant still folds and a same-spelled block
+    /// local stays live.
+    #[test]
+    fn interpolation_folds_constants_by_definition() {
+        let lowered = lower_checked(
+            "? 3 > 1 {\n    $ N = 1\n    $ b = \"block={N}\"\n}\n# N = 5\n$ show = () {\n    ^ \"fn={N}\"\n}\n",
+        );
+        assert_eq!(lowered.diagnostics.error_count(), 0);
+        let show = lowered
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "show")
+            .expect("show");
+        let body = format!("{:?}", show.body);
+        assert!(body.contains(&format!("{:?}", b"fn=5".to_vec())), "{body}");
+        let top = lowered
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "__toplevel")
+            .expect("toplevel");
+        let top = format!("{:?}", top.body);
+        assert!(
+            top.contains("StringInterp"),
+            "block-local N stays live: {top}"
+        );
+    }
+
+    /// A parameter that reuses a constant's spelling is not the constant.
+    #[test]
+    fn a_parameter_hiding_a_constant_is_not_folded() {
+        let lowered =
+            lower_checked("# N = 5\n$ f = (N) {\n    $ s = \"{N}\"\n    ^ N\n}\n$ k = f(7)\n");
+        assert_eq!(lowered.diagnostics.error_count(), 0);
+        let f = lowered
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "f")
+            .expect("f");
+        let body = format!("{:?}", f.body);
+        assert!(!body.contains("ConstI64(5)"), "{body}");
+        assert!(body.contains("StringInterp"), "{body}");
     }
 
     #[test]

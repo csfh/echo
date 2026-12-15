@@ -1,0 +1,9 @@
+; A block in the module root uses `x` and `K` before the exported top-level
+; definitions; the exports still name the top-level ones.
+? 3 > 1 {
+    $ x = 1
+    $ K = 2
+}
+$ x = 2
+# K = 7
+\ x, K

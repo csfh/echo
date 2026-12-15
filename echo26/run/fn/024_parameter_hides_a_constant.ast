@@ -1,0 +1,36 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_hash
+    name N
+    number 5
+  bind_dollar
+    name f
+    fn
+      param N
+      expr_stmt
+        call
+          field print
+            name io
+          string_rich
+      return
+        name N
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        call
+          name f
+          number 7
+  expr_stmt
+    call
+      field print
+        name io
+      string_rich

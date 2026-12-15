@@ -1,0 +1,17 @@
+; A block-local and a later `#` constant share a spelling. Each read, plain or
+; interpolated, names its own definition.
+/ std/io
+/ std/str
+
+? 3 > 1 {
+    $ N = 1
+    io.print(str.from_int(N))
+    io.print("block={N}")
+}
+# N = 5
+$ show = () {
+    io.print("fn={N}")
+    io.print(str.from_int(N))
+}
+show()
+io.print("top={N}")

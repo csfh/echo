@@ -376,7 +376,13 @@ type of a use without changing the definition or sibling arms. IDs belong to
 one analysis and must be rebuilt after an edit.
 
 A parameter may reuse an outer spelling. It has its own ID, so a call through
-that parameter invokes the supplied value. In a closed body, assigning to an
+that parameter invokes the supplied value, and a parameter spelled like a `#`
+constant reads the argument, plain or interpolated (`echo26/run/fn/024*`).
+Lowering folds a constant only where a use resolves to the constant's own
+definition. Same-spelled definitions in one activation get distinct local
+names (`x`, then `x.<offset>`); an export still names its module-root
+definition by spelling (`echo26/run/multi/renamed_export`,
+`echo26/run/bind/004*`). In a closed body, assigning to an
 outer mutable slot or interpolating an outer local is a capture and fails
 with `sem-capture`. An explicit task capture creates a parameter linked to
 the parent definition. See `echo26/check/capture/` and `echo26/run/fn/023*`.

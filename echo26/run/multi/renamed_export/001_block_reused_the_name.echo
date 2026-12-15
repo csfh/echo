@@ -1,0 +1,8 @@
+; Exports resolve to their module-root definitions even when an earlier block
+; in that module used the same spelling.
+/ std/io
+/ std/str
+/ ./lib
+
+io.print(str.from_int(lib.x))
+io.print(str.from_int(lib.K))

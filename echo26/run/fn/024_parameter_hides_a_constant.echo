@@ -1,0 +1,12 @@
+; A parameter may reuse a `#` constant's spelling. It has its own ID, so its reads,
+; plain or interpolated, are the argument; outside the function the constant folds.
+/ std/io
+/ std/str
+
+# N = 5
+$ f = (N) {
+    io.print("param={N}")
+    ^ N
+}
+io.print(str.from_int(f(7)))
+io.print("const={N}")
