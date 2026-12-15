@@ -1777,7 +1777,7 @@ io.print(str.from_int(r[0][0]))
           {
             kind: "paragraph",
             text: [
-              "The language law is fixed: scope-owned dispose with graph promotion on escape. The toolchain implements registries, graph promote, and dispose on leave-scope edges.",
+              "A callback can append a row to a table and return that same row. The table keeps the row alive even if you discard the return value. If you keep it and change the row, you’ll see the change through the table too.",
             ],
           },
         ],

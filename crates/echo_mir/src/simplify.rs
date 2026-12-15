@@ -26,7 +26,7 @@ pub fn simplify_local(
         let mut changed = false;
         changed |= fold_exprs(&mut cfg);
         changed |= propagate_and_collapse(&mut cfg, &mut reprs);
-        changed |= dce_pure(&mut cfg, &reprs);
+        changed |= dce_pure(&mut cfg);
         if !changed {
             break;
         }
@@ -614,7 +614,7 @@ fn rewrite_term_names(term: Terminator, alias: &HashMap<String, String>) -> Term
 }
 
 /// Remove unused pure box/unbox and pure copy-like sets.
-fn dce_pure(cfg: &mut MirCfg, _reprs: &HashMap<String, MirRepr>) -> bool {
+pub(crate) fn dce_pure(cfg: &mut MirCfg) -> bool {
     let mut used = HashSet::new();
     for b in &cfg.blocks {
         for op in &b.ops {
@@ -685,19 +685,19 @@ fn dce_pure(cfg: &mut MirCfg, _reprs: &HashMap<String, MirRepr>) -> bool {
     changed
 }
 
-fn is_pure_conversion_or_copy(e: &MirExpr) -> bool {
+pub(crate) fn is_pure_conversion_or_copy(e: &MirExpr) -> bool {
     match e {
         MirExpr::Name(_)
         | MirExpr::ConstI64(_)
         | MirExpr::ConstI32(_)
         | MirExpr::ConstInt { .. }
-        | MirExpr::Cast { .. }
         | MirExpr::ConstBool(_)
         | MirExpr::ConstF64(_)
         | MirExpr::ConstF32(_)
-        | MirExpr::ConstDuration(_)
-        | MirExpr::BoxValue { .. }
-        | MirExpr::UnboxValue { .. } => true,
+        | MirExpr::ConstDuration(_) => true,
+        MirExpr::Cast { expr: value, .. }
+        | MirExpr::BoxValue { value, .. }
+        | MirExpr::UnboxValue { value, .. } => is_pure_conversion_or_copy(value),
         _ => false,
     }
 }

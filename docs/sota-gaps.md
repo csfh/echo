@@ -93,7 +93,7 @@ Each item: **gap** → **SOTA requirement** → **status**.
 | G6 | Docs diagram contradicted live call graph | Docs match reality | **Closed** — this file + architecture/pipeline updates |
 | G7 | No line/column map in `echo_source` | Line maps for IDE-quality diags | **Closed** — `LineMap` on `SourceFile`; `xo` emits `path:line:col`; LSP still uses UTF-16 `byte_to_position` |
 | G8 | MIR is structured (If/Loop), not BB/SSA | CFG/SSA + repr handoff for **hyper-optimizable LLVM IR** | **Closed** — CFG → SSA → repr → simplify → escape → simplify → LLVM; generic mid-end is LLVM ([`mir.md`](mir.md)) |
-| G9 | Full DefId / region type system | Industrial type IR | **Implemented for lexical ownership** — definition-based inference, region-qualified types, outlives checks, transfer obligations and MIR frame mapping. Dynamic aliasing still uses the runtime barrier. Static interprocedural alias summaries remain open. |
+| G9 | Full DefId / region type system | Industrial type IR | **Closed** — definition-based inference, region-qualified types, outlives checks, transfer obligations, MIR frame mapping and interprocedural alias summaries. The runtime checks dynamic ownership under ADR 0016. |
 | G10 | Full IDE (hover, complete, goto) | Rich LSP | **Closed** — `echo_lsp` full depth on shared pipeline (see [`lsp.md`](lsp.md)) |
 | G11 | No LLVM mid-end / `-O` model | Same `OptLevel` → `default<On>` for JIT+AOT; verify gates | **Closed** — shared `OptLevel`; O0 skips passes; Oz is size pipeline; IR/AOT cache keys safe; `xo ir|run|build` |
 
@@ -121,7 +121,6 @@ LICM, IV, DCE, and general mid-end opts at `-O1`…`-O3`/`-Oz`.
 
 - Completing remaining Echo language surface  
 - More MIR textbook passes without an Echo/ABI barrier proof  
-- Static alias summaries for indirect calls and dynamic containers
 - ~~Full LSP feature set (**G10**)~~ closed  
 
 - PHP compatibility  
@@ -141,13 +140,13 @@ LICM, IV, DCE, and general mid-end opts at `-O1`…`-O3`/`-Oz`.
 | G6 | `docs/sota-gaps.md`, `architecture.md`, `pipeline.md` |
 | G7 | `echo_source::LineMap`; `xo` `emit_diags` line:col; MIR diags `.with_span` |
 | G8 | `structured_to_cfg` + `construct_ssa` + CFG codegen; ForIn → prims; MatchTagged + `MatchPayload` |
-| G9 | `TypeTable::region_type`, `Resolution`, graph member links, HIR slots and MIR place owners. See [semantics](semantics.md#definition-identity-and-lifetime) and [memory](memory.md#static-regions-and-dynamic-ownership). |
+| G9 | `TypeTable::region_type`, `Resolution`, graph member links, HIR slots, MIR place owners and [call and container aliases](mir.md#call-and-container-aliases). See [semantics](semantics.md#definition-identity-and-lifetime) and [memory](memory.md#static-regions-and-dynamic-ownership). |
 | G10 | `echo_lsp` features over `analyze` / index / `format_source` |
 
 ---
 
 ## 6. Proof
 
-- Crate tests: `echo_pipeline`, `echo_mir` (CFG + SSA rename/φ), codegen SSA path  
+- Crate tests: `echo_pipeline`, `echo_mir` (CFG, SSA, alias summaries and box elision), codegen SSA path
 - `e26 --binary target/debug/xo` green (`echo26/` is the living count)  
 - Hosts: `xo` uses `echo_pipeline` + line:col diags; LSP analyze uses shared pipeline

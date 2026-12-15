@@ -1,0 +1,22 @@
+; The callback in the recorder shares each row with the caller.
+/ std/io
+/ std/str
+
+% recorder {
+    ~ write
+}
+
+$ append = (rows, row) {
+    ~ rows[] = row
+    ^ row
+}
+
+$ record = (write, rows) {
+    ^ write(rows, [20, 21])
+}
+
+$ log = recorder { write: append }
+$ rows = []
+$ saved = record(log.write, rows)
+~ saved[0] = 21
+io.print(str.from_int(rows[0][0] + rows[0][1]))

@@ -105,6 +105,7 @@ cargo build -p xo
 | [`union_return.echo`](union_return.echo) | fn returns circle\|rect; match refines | `7` |
 | [`first_class_fn.echo`](first_class_fn.echo) | pass fn value + call through | `42` |
 | [`return_fn.echo`](return_fn.echo) | return a function value | `42` |
+| [`indirect_store.echo`](indirect_store.echo) | callback stores and returns a shared list | `42` |
 | [`field_fn.echo`](field_fn.echo) | fn value on struct field | `42` |
 | [`range.echo`](range.echo) | inclusive `lo..hi` for-in + match | `10` / `big` |
 

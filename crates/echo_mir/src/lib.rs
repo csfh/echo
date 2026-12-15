@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod alias;
 mod cfg;
 mod escape;
 mod lifetime;
@@ -154,7 +155,7 @@ pub struct MirFn {
     pub cfg: MirCfg,
     /// SSA name → proven representation (native vs boxed).
     pub reprs: HashMap<String, MirRepr>,
-    /// Local escape classification for SSA names (allocations / boxes).
+    /// Whole-program escape classification for SSA names (allocations / boxes).
     pub escapes: HashMap<String, EscapeClass>,
     pub ret: MirRetShape,
     /// Checked type labels for params/locals (debug info).
@@ -271,7 +272,7 @@ pub enum CallTarget {
     Function { module_path: PathBuf, name: String },
     /// Privileged `runtime.export` → native `echo_runtime_*`.
     Runtime { export: String },
-    /// Call through a function **value** (`i64` code pointer).
+    /// Call through a function value (runtime handle with code and return shape).
     Indirect { callee: Box<MirExpr> },
 }
 
@@ -320,7 +321,7 @@ pub enum MirExpr {
         args: Vec<MirExpr>,
         ret: MirRetShape,
     },
-    /// Closed function value: body symbol in this module (runtime = code pointer).
+    /// A closed function identified by its defining module and body symbol.
     FnValue {
         module_path: PathBuf,
         symbol: String,
@@ -614,7 +615,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 } else {
                     MirExpr::ConstI64(0)
                 };
-            let (cfg, reprs, escapes) = finish_cfg(body.clone(), ret, &f.params, fallthrough);
+            let (cfg, reprs) = prepare_cfg(body.clone(), ret, &f.params, fallthrough);
             let debug_vars = debug_vars(&f.params, &body, &facts, f.receiver_struct.as_deref());
             functions.push(MirFn {
                 module_path: m.path.clone(),
@@ -623,7 +624,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 body,
                 cfg,
                 reprs,
-                escapes,
+                escapes: HashMap::new(),
                 ret,
                 debug_vars,
             });
@@ -683,8 +684,8 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     }
                 };
                 let body = vec![MirStmt::ReturnOk(value, None)];
-                let (cfg, reprs, escapes) =
-                    finish_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
+                let (cfg, reprs) =
+                    prepare_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
                 functions.push(MirFn {
                     module_path: m.path.clone(),
                     name: getter,
@@ -692,7 +693,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                     body,
                     cfg,
                     reprs,
-                    escapes,
+                    escapes: HashMap::new(),
                     ret: MirRetShape::Plain,
                     debug_vars: vec![],
                 });
@@ -729,8 +730,8 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                 if !body.is_empty() {
                     let facts = BodyTypes::of_body(&top, &m.types);
                     let body = inject_lifetime(body, &facts);
-                    let (cfg, reprs, escapes) =
-                        finish_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
+                    let (cfg, reprs) =
+                        prepare_cfg(body.clone(), MirRetShape::Plain, &[], MirExpr::ConstI64(0));
                     let debug_vars = debug_vars(&[], &body, &facts, None);
                     functions.push(MirFn {
                         module_path: m.path.clone(),
@@ -739,7 +740,7 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
                         body,
                         cfg,
                         reprs,
-                        escapes,
+                        escapes: HashMap::new(),
                         ret: MirRetShape::Plain,
                         debug_vars,
                     });
@@ -750,35 +751,24 @@ pub fn lower_program(entry_path: PathBuf, modules: &[ModuleLowerInput]) -> Lower
 
     LoweredProgram {
         program: MirProgram {
-            functions,
+            functions: escape::finish_program(functions),
             entry_path,
         },
         diagnostics,
     }
 }
 
-/// structured MIR → CFG → SSA → repr → simplify → escape → simplify → LLVM.
-///
-/// Echo-specific residual work only (representation + NoEscape box elision).
-/// Generic mid-end (constprop, GVN, LICM, IV, BCE, …) is LLVM’s job
-/// (see `docs/mir.md`).
-fn finish_cfg(
+/// Prepare every SSA body before solving call and container aliases.
+fn prepare_cfg(
     body: Vec<MirStmt>,
     ret: MirRetShape,
     params: &[String],
     fallthrough: MirExpr,
-) -> (
-    MirCfg,
-    HashMap<String, MirRepr>,
-    HashMap<String, EscapeClass>,
-) {
+) -> (MirCfg, HashMap<String, MirRepr>) {
     let cfg = structured_to_cfg_with_fallthrough(&body, ret, fallthrough);
     let cfg = construct_ssa(cfg, params);
     let (cfg, reprs) = analyze_reprs(cfg, params);
-    let (cfg, reprs) = simplify_local(cfg, reprs);
-    let (cfg, reprs, escapes) = analyze_escapes(cfg, reprs);
-    let (cfg, reprs) = simplify_local(cfg, reprs);
-    (cfg, reprs, escapes)
+    simplify_local(cfg, reprs)
 }
 
 /// Debug-info variables: each parameter and bound name of the body, labelled
@@ -2930,7 +2920,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_cfg_runs_escape_not_generic_midend() {
+    fn isolated_cfg_runs_escape_not_generic_midend() {
         // Production handoff must attach escape classes and never depend on
         // removed generic MIR modules (constprop/GVN/LICM/IV/BCE).
         let body = vec![
@@ -2957,12 +2947,12 @@ mod tests {
             },
             MirStmt::ReturnOk(MirExpr::Name("y".into()), None),
         ];
-        let (cfg, _reprs, escapes) =
-            finish_cfg(body, MirRetShape::Plain, &[], MirExpr::ConstI64(0));
+        let (cfg, reprs) = prepare_cfg(body, MirRetShape::Plain, &[], MirExpr::ConstI64(0));
+        let (cfg, _, escapes) = analyze_escapes(cfg, reprs);
         assert!(!cfg.blocks.is_empty());
         assert!(
             !escapes.is_empty() || cfg.blocks.iter().any(|b| !b.ops.is_empty()),
-            "escape analysis must run as part of finish_cfg"
+            "escape analysis must run on isolated CFGs"
         );
         // Intermediate NoEscape box→unbox should not leave a live b@* BoxValue.
         let intermediate_box = cfg.blocks.iter().any(|b| {
@@ -2984,7 +2974,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_cfg_nested_for_in_return_has_index_phi() {
+    fn nested_for_in_return_has_index_phi() {
         let stmts = vec![
             MirStmt::Set {
                 name: "buckets".into(),
@@ -3006,7 +2996,7 @@ mod tests {
             },
             MirStmt::ReturnOk(MirExpr::ConstBool(true), None),
         ];
-        let (cfg, _reprs, _esc) = finish_cfg(stmts, MirRetShape::Option, &[], MirExpr::ConstI64(0));
+        let (cfg, _) = prepare_cfg(stmts, MirRetShape::Option, &[], MirExpr::ConstI64(0));
         // Unreachable for-in cont (always-return body) must not poison loop-header SSA.
         let ok = cfg.blocks.iter().any(|b| {
             matches!(
@@ -3017,7 +3007,7 @@ mod tests {
                 } if matches!(left.as_ref(), MirExpr::Name(n) if n.contains("__i_") && n.contains('@'))
             )
         });
-        assert!(ok, "finish_cfg must keep versioned index; cfg={cfg:?}");
+        assert!(ok, "SSA must keep versioned index; cfg={cfg:?}");
         let outer_i_phi = cfg.blocks.iter().any(|b| {
             b.ops.iter().any(|op| match op {
                 MirOp::Phi { name, incomings } => {
@@ -3179,6 +3169,42 @@ mod tests {
             exports: vec![],
         };
         lower_program(path, &[input])
+    }
+
+    #[test]
+    fn indirect_store_and_return_are_separate_effects_in_lowered_mir() {
+        let lowered = lower_checked(
+            r#"
+$ save = (rows, row) {
+    ~ rows[] = row
+    ^ row
+}
+$ fill = (write, rows) {
+    $ first = [10, 20]
+    $ second = [30, 40]
+    $ saved = write(rows, first)
+    write(rows, second)
+    ^ saved
+}
+$ rows = []
+$ first = fill(save, rows)
+"#,
+        );
+        assert_eq!(
+            lowered.diagnostics.error_count(),
+            0,
+            "{:?}",
+            lowered.diagnostics.items()
+        );
+        let fill = lowered
+            .program
+            .functions
+            .iter()
+            .find(|f| f.name == "fill")
+            .unwrap();
+        assert_eq!(fill.escapes["first@0"], EscapeClass::EscapesFromFunction);
+        assert_eq!(fill.escapes["second@0"], EscapeClass::EscapesToHeap);
+        assert_eq!(fill.escapes["rows@0"], EscapeClass::NoEscape);
     }
 
     /// A method call dispatches on the checker's type of the receiver: the

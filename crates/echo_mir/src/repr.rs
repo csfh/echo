@@ -309,24 +309,10 @@ fn infer_binary(op: BinaryOp, left: MirRepr, right: MirRepr) -> MirRepr {
         Add | Sub | Mul | Div | Rem => {
             if let Some(r) = is_same_int_pair(left, right) {
                 r
-            } else if left == MirRepr::Float64 && right == MirRepr::Float64 {
+            } else if left == MirRepr::Float64 || right == MirRepr::Float64 {
+                // A native float determines the width even with a boxed peer.
                 MirRepr::Float64
-            } else if left == MirRepr::Float32 && right == MirRepr::Float32 {
-                MirRepr::Float32
-            } else if (left == MirRepr::Float64 || right == MirRepr::Float64)
-                && (left == MirRepr::Float64
-                    || right == MirRepr::Float64
-                    || left.is_universal()
-                    || right.is_universal())
-            {
-                // Boxed float handle + float literal / peer (codegen unboxes via float_to_f64).
-                MirRepr::Float64
-            } else if (left == MirRepr::Float32 || right == MirRepr::Float32)
-                && (left == MirRepr::Float32
-                    || right == MirRepr::Float32
-                    || left.is_universal()
-                    || right.is_universal())
-            {
+            } else if left == MirRepr::Float32 || right == MirRepr::Float32 {
                 MirRepr::Float32
             } else {
                 MirRepr::Unknown

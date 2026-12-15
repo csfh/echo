@@ -13,25 +13,26 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly echo_runtime_scope_exit: (a: bigint) => void;
     readonly echo_runtime_string_builder_new: () => bigint;
     readonly echo_runtime_string_builder_push_value: (a: bigint, b: bigint) => void;
     readonly echo_runtime_string_builder_finish: (a: bigint) => bigint;
     readonly echo_runtime_float_from_f64: (a: number) => bigint;
-    readonly echo_runtime_str_from_int: (a: bigint) => bigint;
-    readonly echo_runtime_eprint: (a: bigint) => void;
-    readonly echo_runtime_print_i64: (a: bigint) => void;
-    readonly echo_runtime_str_from_debug: (a: bigint) => bigint;
     readonly echo_runtime_list_new: () => bigint;
-    readonly echo_runtime_locator_from_string: (a: bigint) => bigint;
-    readonly echo_runtime_range_new: (a: bigint, b: bigint) => bigint;
     readonly echo_runtime_bytes_from_value: (a: bigint) => bigint;
     readonly echo_runtime_bytes_cat: (a: bigint, b: bigint) => bigint;
+    readonly echo_runtime_locator_from_string: (a: bigint) => bigint;
+    readonly echo_runtime_range_new: (a: bigint, b: bigint) => bigint;
+    readonly echo_runtime_fn_new: (a: bigint, b: bigint) => bigint;
     readonly echo_runtime_scope_enter: (a: bigint) => void;
-    readonly echo_runtime_scope_exit: (a: bigint) => void;
     readonly echo_runtime_scope_register: (a: bigint) => void;
     readonly echo_runtime_scope_promote: (a: bigint, b: bigint) => void;
     readonly echo_runtime_scope_disown: (a: bigint) => void;
     readonly echo_runtime_scope_release: (a: bigint) => void;
+    readonly echo_runtime_str_from_debug: (a: bigint) => bigint;
+    readonly echo_runtime_str_from_int: (a: bigint) => bigint;
+    readonly echo_runtime_eprint: (a: bigint) => void;
+    readonly echo_runtime_print_i64: (a: bigint) => void;
     readonly check: (a: number, b: number) => [number, number];
     readonly format: (a: number, b: number) => [number, number];
     readonly playgroundRun: (a: number, b: number) => [number, number];
@@ -55,7 +56,6 @@ export interface InitOutput {
     readonly echo_runtime_eq_id: (a: bigint, b: bigint) => bigint;
     readonly echo_runtime_float_to_f64: (a: bigint) => number;
     readonly echo_runtime_fn_code: (a: bigint) => bigint;
-    readonly echo_runtime_fn_new: (a: bigint, b: bigint) => bigint;
     readonly echo_runtime_fn_shape: (a: bigint) => bigint;
     readonly echo_runtime_hash_key: (a: bigint, b: bigint, c: bigint) => bigint;
     readonly echo_runtime_http_headers_complete: (a: bigint) => bigint;

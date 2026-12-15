@@ -323,6 +323,50 @@ io.print("sum={sum}")
     }
 
     #[test]
+    fn callbacks_survive_arguments_returns_and_container_slots() {
+        for (source, expected) in [
+            (
+                include_str!("../../../echo26/run/fn/018_fn_value_result_and_plain.echo"),
+                include_str!("../../../echo26/run/fn/018_fn_value_result_and_plain.run"),
+            ),
+            (
+                include_str!("../../../examples/misc/indirect_store.echo"),
+                "42\n",
+            ),
+            (
+                include_str!("../../../examples/misc/return_fn.echo"),
+                "42\n",
+            ),
+            (
+                include_str!("../../../echo26/run/fn/013_list_fn_values.echo"),
+                include_str!("../../../echo26/run/fn/013_list_fn_values.run"),
+            ),
+            (
+                include_str!("../../../echo26/run/lifetime/020_indirect_store.echo"),
+                include_str!("../../../echo26/run/lifetime/020_indirect_store.run"),
+            ),
+        ] {
+            let result = run_source(source);
+            assert!(result.ok, "{result:?}");
+            assert_eq!(result.printed.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn matching_a_plain_callback_rejects_the_shape_before_calling() {
+        let result = run_source(include_str!(
+            "../../../echo26/run/fn/017_fn_value_plain_matched_as_option_aborts.echo"
+        ));
+        assert!(
+            result
+                .host_error
+                .as_deref()
+                .is_some_and(|err| err.contains("plain function")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn run_result_sample_prints_ok_arm() {
         let result = run_source(SAMPLE_RESULT);
         assert!(result.ok, "{result:?}");

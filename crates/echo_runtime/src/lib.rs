@@ -491,23 +491,20 @@ pub extern "C" fn echo_runtime_fn_new(code: i64, shape: i64) -> i64 {
     heap_to_handle(f)
 }
 
+/// Read a live function handle in a host that stores values in ABI slots.
+/// The code identifies a body in that host and must never be called by a
+/// different host.
+pub fn function_code_value(handle: i64) -> Option<i64> {
+    checked_ref::<EchoFn>(handle, KIND_FN).map(|f| f.code)
+}
+
 /// Code pointer bits from a function value handle (0 if invalid).
 ///
 /// # Safety
 /// `handle` must be 0 or a valid `echo_runtime_fn_new` handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn echo_runtime_fn_code(handle: i64) -> i64 {
-    if handle == 0 {
-        return 0;
-    }
-    let Some(h) = (unsafe { header_at(handle) }) else {
-        return 0;
-    };
-    if unsafe { (*h).kind } != KIND_FN {
-        return 0;
-    }
-    let f = unsafe { &*(handle as *const EchoFn) };
-    f.code
+    function_code_value(handle).unwrap_or(0)
 }
 
 /// Ret shape code from a function value handle (defaults to plain if invalid).
@@ -3017,6 +3014,15 @@ mod tests {
             string_data(echo_runtime_str_from_bytes(42)).as_deref(),
             Some("")
         );
+    }
+
+    #[test]
+    fn function_code_only_reads_live_function_handles() {
+        let f = echo_runtime_fn_new(7, FN_SHAPE_PLAIN);
+        assert_eq!(function_code_value(f), Some(7));
+        assert_eq!(function_code_value(0), None);
+        assert_eq!(function_code_value(7), None);
+        assert_eq!(function_code_value(echo_runtime_list_new()), None);
     }
 
     #[test]

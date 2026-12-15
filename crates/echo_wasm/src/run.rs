@@ -4,7 +4,7 @@
 //! (`fs`, net, process, tasks) fail with a playground-host error.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use echo_ast::{BinaryOp, UnaryOp};
 use echo_hir::lower_file;
@@ -231,21 +231,13 @@ fn runtime_export_allowed(export: &str) -> bool {
 #[derive(Clone)]
 enum Slot {
     I64(i64),
-    Tagged {
-        tag: i64,
-        payload: i64,
-    },
-    Fn {
-        module_path: PathBuf,
-        symbol: String,
-    },
+    Tagged { tag: i64, payload: i64 },
 }
 
 impl Slot {
-    fn i64(&self) -> Result<i64, String> {
+    fn i64(&self) -> i64 {
         match self {
-            Self::I64(v) | Self::Tagged { payload: v, .. } => Ok(*v),
-            Self::Fn { symbol, .. } => Err(format!("playground-host: {symbol} is a function")),
+            Self::I64(v) | Self::Tagged { payload: v, .. } => *v,
         }
     }
 }
@@ -260,7 +252,7 @@ fn eval_bytes_interp(parts: &[StrPart], env: &HashMap<String, Slot>) -> Result<i
                     .get(n)
                     .cloned()
                     .ok_or_else(|| format!("playground-host: unbound {n}"))?
-                    .i64()?;
+                    .i64();
                 echo_runtime_bytes_from_value(v)
             }
         };
@@ -285,7 +277,7 @@ fn eval_string_interp(parts: &[StrPart], env: &HashMap<String, Slot>) -> Result<
                     .get(n)
                     .cloned()
                     .ok_or_else(|| format!("playground-host: unbound {n}"))?
-                    .i64()?;
+                    .i64();
                 echo_runtime_string_builder_push_value(b, v);
             }
         }
@@ -296,22 +288,37 @@ fn eval_string_interp(parts: &[StrPart], env: &HashMap<String, Slot>) -> Result<
 struct Machine<'a> {
     program: &'a MirProgram,
     steps: u32,
+    scopes: Vec<u32>,
+}
+
+impl Drop for Machine<'_> {
+    fn drop(&mut self) {
+        // A host error (e.g. invalid callback shape) can skip MIR exit edges.
+        // Retire only this run's frames before the next playground invocation.
+        while let Some(id) = self.scopes.pop() {
+            echo_runtime::echo_runtime_scope_exit(i64::from(id));
+        }
+    }
 }
 
 fn interpret_program(program: &MirProgram) -> Result<(), String> {
-    let mut m = Machine { program, steps: 0 };
+    let mut m = Machine {
+        program,
+        steps: 0,
+        scopes: Vec::new(),
+    };
     let entry = program
         .functions
         .iter()
         .find(|f| f.name == "__toplevel" && f.module_path == program.entry_path)
         .or_else(|| program.functions.iter().find(|f| f.name == "__toplevel"))
         .ok_or_else(|| "playground-host: no entry body".to_string())?;
-    m.call_fn(entry, &[])?;
+    m.call_fn(entry, &[], 0)?;
     Ok(())
 }
 
 impl<'a> Machine<'a> {
-    fn call_fn(&mut self, func: &MirFn, args: &[i64]) -> Result<Slot, String> {
+    fn call_fn(&mut self, func: &MirFn, args: &[i64], depth: u32) -> Result<Slot, String> {
         if args.len() != func.params.len() {
             return Err(format!(
                 "playground-host: arity mismatch calling {}",
@@ -325,7 +332,7 @@ impl<'a> Machine<'a> {
             // SSA rename of params starts at `@0`.
             env.insert(format!("{p}@0"), slot);
         }
-        self.exec_cfg(&func.cfg, func.ret, &mut env, 0)
+        self.exec_cfg(&func.cfg, func.ret, &mut env, depth)
     }
 
     fn exec_cfg(
@@ -369,21 +376,21 @@ impl<'a> Machine<'a> {
                         let _ = self.eval(e, env, depth)?;
                     }
                     MirOp::FieldSet { base, field, value } => {
-                        let h = self.eval(base, env, depth)?.i64()?;
-                        let v = self.eval(value, env, depth)?.i64()?;
+                        let h = self.eval(base, env, depth)?.i64();
+                        let v = self.eval(value, env, depth)?.i64();
                         struct_set_value(h, field, v);
                     }
                     MirOp::IndexSet {
                         base, index, value, ..
                     } => {
-                        let h = self.eval(base, env, depth)?.i64()?;
-                        let i = self.eval(index, env, depth)?.i64()?;
-                        let v = self.eval(value, env, depth)?.i64()?;
+                        let h = self.eval(base, env, depth)?.i64();
+                        let i = self.eval(index, env, depth)?.i64();
+                        let v = self.eval(value, env, depth)?.i64();
                         list_set_value(h, i, v);
                     }
                     MirOp::ListPush { base, value } => {
-                        let h = self.eval(base, env, depth)?.i64()?;
-                        let v = self.eval(value, env, depth)?.i64()?;
+                        let h = self.eval(base, env, depth)?.i64();
+                        let v = self.eval(value, env, depth)?.i64();
                         list_push_value(h, v);
                     }
                     MirOp::TaskSpawn { .. }
@@ -395,29 +402,27 @@ impl<'a> Machine<'a> {
                     }
                     MirOp::ScopeEnter { id } => {
                         echo_runtime::echo_runtime_scope_enter(i64::from(*id));
+                        self.scopes.push(*id);
                     }
                     MirOp::ScopeExit { id } => {
                         echo_runtime::echo_runtime_scope_exit(i64::from(*id));
+                        self.scopes.pop();
                     }
                     MirOp::ScopeRegister { value } => {
-                        if let Ok(v) = self.eval(value, env, depth)?.i64() {
-                            echo_runtime::echo_runtime_scope_register(v);
-                        }
+                        let v = self.eval(value, env, depth)?.i64();
+                        echo_runtime::echo_runtime_scope_register(v);
                     }
                     MirOp::ScopePromote { value, target } => {
-                        if let Ok(v) = self.eval(value, env, depth)?.i64() {
-                            echo_runtime::echo_runtime_scope_promote(v, i64::from(*target));
-                        }
+                        let v = self.eval(value, env, depth)?.i64();
+                        echo_runtime::echo_runtime_scope_promote(v, i64::from(*target));
                     }
                     MirOp::ScopeDisown { value } => {
-                        if let Ok(v) = self.eval(value, env, depth)?.i64() {
-                            echo_runtime::echo_runtime_scope_disown(v);
-                        }
+                        let v = self.eval(value, env, depth)?.i64();
+                        echo_runtime::echo_runtime_scope_disown(v);
                     }
                     MirOp::ScopeRelease { value } => {
-                        if let Ok(v) = self.eval(value, env, depth)?.i64() {
-                            echo_runtime::echo_runtime_scope_release(v);
-                        }
+                        let v = self.eval(value, env, depth)?.i64();
+                        echo_runtime::echo_runtime_scope_release(v);
                     }
                 }
             }
@@ -431,7 +436,7 @@ impl<'a> Machine<'a> {
                     then_bb,
                     else_bb,
                 } => {
-                    let c = self.eval(cond, env, depth)?.i64()?;
+                    let c = self.eval(cond, env, depth)?.i64();
                     pred = Some(bb);
                     bb = if c != 0 { *then_bb } else { *else_bb };
                 }
@@ -440,13 +445,19 @@ impl<'a> Machine<'a> {
                     ok_bb,
                     err_bb,
                 } => {
-                    let slot = self.eval(scrutinee, env, depth)?;
+                    // As in LLVM emit_expr_tagged, the match requests the
+                    // tagged ABI even when an indirect call has no static shape.
+                    let slot = match scrutinee {
+                        MirExpr::Call {
+                            target: target @ CallTarget::Indirect { .. },
+                            args,
+                            ..
+                        } => self.eval_call(target, args, true, env, depth)?,
+                        _ => self.eval(scrutinee, env, depth)?,
+                    };
                     let (tag, payload) = match slot {
                         Slot::Tagged { tag, payload } => (tag, payload),
                         Slot::I64(v) => (0, v),
-                        Slot::Fn { symbol, .. } => {
-                            return Err(format!("playground-host: cannot match function {symbol}"));
-                        }
                     };
                     pred = Some(bb);
                     bb = if tag == 0 { *ok_bb } else { *err_bb };
@@ -459,7 +470,7 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Terminator::ReturnOk(e, _) => {
-                    let payload = self.eval(e, env, depth)?.i64()?;
+                    let payload = self.eval(e, env, depth)?.i64();
                     return Ok(match ret {
                         MirRetShape::Plain => Slot::I64(payload),
                         MirRetShape::Result => Slot::Tagged { tag: 0, payload },
@@ -467,7 +478,7 @@ impl<'a> Machine<'a> {
                     });
                 }
                 Terminator::ReturnErr(e) => {
-                    let payload = self.eval(e, env, depth)?.i64()?;
+                    let payload = self.eval(e, env, depth)?.i64();
                     return Ok(Slot::Tagged {
                         tag: TAG_ERR,
                         payload,
@@ -506,7 +517,7 @@ impl<'a> Machine<'a> {
                 .cloned()
                 .ok_or_else(|| format!("playground-host: unbound {n}")),
             MirExpr::Unary { op, expr } => {
-                let v = self.eval(expr, env, depth)?.i64()?;
+                let v = self.eval(expr, env, depth)?.i64();
                 Ok(Slot::I64(match op {
                     UnaryOp::Neg => v.wrapping_neg(),
                     UnaryOp::Not => i64::from(v == 0),
@@ -514,38 +525,51 @@ impl<'a> Machine<'a> {
                 }))
             }
             MirExpr::Binary { op, left, right } => {
-                let l = self.eval(left, env, depth)?.i64()?;
-                let r = self.eval(right, env, depth)?.i64()?;
+                let l = self.eval(left, env, depth)?.i64();
+                let r = self.eval(right, env, depth)?.i64();
                 Ok(Slot::I64(eval_binary(*op, l, r)))
             }
-            MirExpr::Call { target, args, ret } => self.eval_call(target, args, *ret, env, depth),
+            MirExpr::Call { target, args, ret } => {
+                self.eval_call(target, args, ret.is_tagged(), env, depth)
+            }
             MirExpr::FnValue {
                 module_path,
                 symbol,
-            } => Ok(Slot::Fn {
-                module_path: module_path.clone(),
-                symbol: symbol.clone(),
-            }),
+            } => {
+                // The playground's code identity is a one-based MIR body index.
+                // A runtime handle survives the same stores and transfers as
+                // every other managed value, including tagged returns.
+                let index = find_fn(self.program, module_path, symbol)?;
+                let shape = match self.program.functions[index].ret {
+                    MirRetShape::Plain => echo_runtime::FN_SHAPE_PLAIN,
+                    MirRetShape::Result => echo_runtime::FN_SHAPE_RESULT,
+                    MirRetShape::Option => echo_runtime::FN_SHAPE_OPTION,
+                };
+                Ok(Slot::I64(echo_runtime::echo_runtime_fn_new(
+                    index as i64 + 1,
+                    shape,
+                )))
+            }
             MirExpr::Range { start, end } => {
-                let lo = self.eval(start, env, depth)?.i64()?;
-                let hi = self.eval(end, env, depth)?.i64()?;
+                let lo = self.eval(start, env, depth)?.i64();
+                let hi = self.eval(end, env, depth)?.i64();
                 Ok(Slot::I64(echo_runtime_range_new(lo, hi)))
             }
             MirExpr::PrimCall { prim, args } => match prim {
                 MirPrim::ListLen => {
-                    let list = self.eval(&args[0], env, depth)?.i64()?;
+                    let list = self.eval(&args[0], env, depth)?.i64();
                     Ok(Slot::I64(list_len_value(list)))
                 }
                 MirPrim::ListGetChecked => {
-                    let list = self.eval(&args[0], env, depth)?.i64()?;
-                    let idx = self.eval(&args[1], env, depth)?.i64()?;
+                    let list = self.eval(&args[0], env, depth)?.i64();
+                    let idx = self.eval(&args[1], env, depth)?.i64();
                     Ok(Slot::I64(list_get_value(list, idx)))
                 }
             },
             MirExpr::ListLit(elems) => {
                 let h = echo_runtime_list_new();
                 for e in elems {
-                    let v = self.eval(e, env, depth)?.i64()?;
+                    let v = self.eval(e, env, depth)?.i64();
                     list_push_value(h, v);
                 }
                 Ok(Slot::I64(h))
@@ -566,24 +590,24 @@ impl<'a> Machine<'a> {
             MirExpr::BytesInterp { parts } => Ok(Slot::I64(eval_bytes_interp(parts, env)?)),
             MirExpr::StringInterp { parts } => Ok(Slot::I64(eval_string_interp(parts, env)?)),
             MirExpr::Index { base, index } => {
-                let h = self.eval(base, env, depth)?.i64()?;
-                let i = self.eval(index, env, depth)?.i64()?;
+                let h = self.eval(base, env, depth)?.i64();
+                let i = self.eval(index, env, depth)?.i64();
                 Ok(Slot::I64(list_get_value(h, i)))
             }
             MirExpr::StructLit { type_name, fields } => {
                 let h = struct_new_value(type_name);
                 for (name, val) in fields {
-                    let v = self.eval(val, env, depth)?.i64()?;
+                    let v = self.eval(val, env, depth)?.i64();
                     struct_set_value(h, name, v);
                 }
                 Ok(Slot::I64(h))
             }
             MirExpr::StructTypeIs { value, type_name } => {
-                let h = self.eval(value, env, depth)?.i64()?;
+                let h = self.eval(value, env, depth)?.i64();
                 Ok(Slot::I64(struct_type_is_value(h, type_name)))
             }
             MirExpr::FieldGet { base, field } => {
-                let h = self.eval(base, env, depth)?.i64()?;
+                let h = self.eval(base, env, depth)?.i64();
                 Ok(Slot::I64(struct_get_value(h, field)))
             }
             MirExpr::BoxValue { value, .. } | MirExpr::UnboxValue { value, .. } => {
@@ -596,93 +620,67 @@ impl<'a> Machine<'a> {
         &mut self,
         target: &CallTarget,
         args: &[MirExpr],
-        ret: MirRetShape,
+        expect_tagged: bool,
         env: &HashMap<String, Slot>,
         depth: u32,
     ) -> Result<Slot, String> {
-        if let CallTarget::Indirect { callee } = target {
-            let slot = self.eval(callee, env, depth)?;
-            let mut vals = Vec::with_capacity(args.len());
-            for a in args {
-                vals.push(self.eval(a, env, depth)?.i64()?);
+        let func = match target {
+            CallTarget::Function { module_path, name } => {
+                let index = find_fn(self.program, module_path, name)?;
+                &self.program.functions[index]
             }
-            return match slot {
-                Slot::Fn {
-                    module_path,
-                    symbol,
-                } => {
-                    let func = find_fn(self.program, &module_path, &symbol)?;
-                    let called = self.call_fn(func, &vals)?;
-                    if ret.is_tagged() {
-                        Ok(called)
-                    } else {
-                        Ok(Slot::I64(called.i64()?))
-                    }
+            CallTarget::Indirect { callee } => {
+                let handle = self.eval(callee, env, depth)?.i64();
+                let func = echo_runtime::function_code_value(handle)
+                    .and_then(|code| usize::try_from(code).ok())
+                    .and_then(|code| code.checked_sub(1))
+                    .and_then(|index| self.program.functions.get(index))
+                    .ok_or("playground-host: indirect call on non-function")?;
+                if expect_tagged && !func.ret.is_tagged() {
+                    return Err(
+                        "playground-host: a plain function cannot be matched as a result or option"
+                            .into(),
+                    );
                 }
-                other => Err(format!(
-                    "playground-host: indirect call on non-function ({})",
-                    other.i64().map(|n| n.to_string()).unwrap_or_else(|e| e)
-                )),
-            };
-        }
-        let mut vals = Vec::with_capacity(args.len());
-        for a in args {
-            vals.push(self.eval(a, env, depth)?.i64()?);
-        }
-        match target {
+                func
+            }
             CallTarget::Runtime { export } => {
                 if !runtime_export_allowed(export) {
                     return Err(format!(
                         "playground-host: {export} is not available in the playground"
                     ));
                 }
-                Ok(call_runtime(export, &vals)?)
+                return call_runtime(export, &self.eval_args(args, env, depth)?);
             }
-            CallTarget::Function { module_path, name } => {
-                let func = find_fn(self.program, module_path, name)?;
-                let slot = self.call_fn(func, &vals)?;
-                if ret.is_tagged() {
-                    Ok(slot)
-                } else {
-                    Ok(Slot::I64(slot.i64()?))
-                }
-            }
-            CallTarget::Indirect { callee } => {
-                let slot = self.eval(callee, env, depth)?;
-                match slot {
-                    Slot::Fn {
-                        module_path,
-                        symbol,
-                    } => {
-                        let func = find_fn(self.program, &module_path, &symbol)?;
-                        let called = self.call_fn(func, &vals)?;
-                        if ret.is_tagged() {
-                            Ok(called)
-                        } else {
-                            Ok(Slot::I64(called.i64()?))
-                        }
-                    }
-                    other => Err(format!(
-                        "playground-host: indirect call on non-function ({})",
-                        other.i64().map(|n| n.to_string()).unwrap_or_else(|e| e)
-                    )),
-                }
-            }
+        };
+        let vals = self.eval_args(args, env, depth)?;
+        let slot = self.call_fn(func, &vals, depth + 1)?;
+        if expect_tagged {
+            Ok(slot)
+        } else {
+            Ok(Slot::I64(slot.i64()))
         }
+    }
+
+    fn eval_args(
+        &mut self,
+        args: &[MirExpr],
+        env: &HashMap<String, Slot>,
+        depth: u32,
+    ) -> Result<Vec<i64>, String> {
+        args.iter()
+            .map(|arg| self.eval(arg, env, depth).map(|v| v.i64()))
+            .collect()
     }
 }
 
-fn find_fn<'a>(
-    program: &'a MirProgram,
-    module_path: &Path,
-    name: &str,
-) -> Result<&'a MirFn, String> {
+fn find_fn(program: &MirProgram, module_path: &Path, name: &str) -> Result<usize, String> {
     program
         .functions
         .iter()
-        .find(|f| f.module_path == module_path && f.name == name)
+        .position(|f| f.module_path == module_path && f.name == name)
         .or_else(|| {
-            program.functions.iter().find(|f| {
+            program.functions.iter().position(|f| {
                 f.name == name
                     && (f.module_path.parent() == Some(module_path)
                         || f.module_path.starts_with(module_path))

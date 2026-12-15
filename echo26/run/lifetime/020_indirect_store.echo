@@ -1,0 +1,19 @@
+; A callback both stores and returns its argument. Discard the return on the second call.
+/ std/io
+/ std/str
+
+$ save = (rows, row) {
+    ~ rows[] = row
+    ^ row
+}
+
+$ fill = (write, rows) {
+    $ first = write(rows, [10, 20])
+    write(rows, [30, 40])
+    ^ first
+}
+
+$ rows = []
+$ first = fill(save, rows)
+~ first[1] = 12
+io.print(str.from_int(rows[0][1] + rows[1][0]))

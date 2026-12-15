@@ -1,17 +1,17 @@
-//! Local escape analysis for boxed scalars and temporary allocations.
+//! Escape analysis for boxed scalars and temporary allocations.
 //!
 //! Runs after representation analysis + local simplify and before a final
 //! [`crate::simplify_local`]. Classifies SSA values using Echo runtime ABI
 //! knowledge and elides redundant scalar `BoxValue`/`UnboxValue` pairs when
 //! the box does not escape (`NoEscape`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use echo_std::runtime_native_symbol;
+use crate::alias;
 
 use crate::cfg::{MirCfg, MirOp, Terminator};
 use crate::repr::MirRepr;
-use crate::{CallTarget, MirExpr, MirPrim, StrPart};
+use crate::{CallTarget, MirExpr};
 
 /// How far a value may escape its defining region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -50,7 +50,7 @@ impl EscapeClass {
     }
 }
 
-/// Local escape analysis + NoEscape scalar box elision.
+/// Isolated CFG entry point. Calls outside this graph remain opaque.
 #[must_use]
 pub fn analyze_escapes(
     mut cfg: MirCfg,
@@ -60,378 +60,23 @@ pub fn analyze_escapes(
     HashMap<String, MirRepr>,
     HashMap<String, EscapeClass>,
 ) {
-    let mut escapes: HashMap<String, EscapeClass> = HashMap::new();
-    let mut parent: HashMap<String, String> = HashMap::new(); // union-find for copies/phis
-
-    // Seed: every defined name starts NoEscape until a use raises it.
-    for b in &cfg.blocks {
-        for op in &b.ops {
-            match op {
-                MirOp::Phi { name, incomings } => {
-                    ensure(&mut escapes, name);
-                    for (_, n) in incomings {
-                        ensure(&mut escapes, n);
-                        union(&mut parent, name, n);
-                    }
-                }
-                MirOp::MatchPayload { name } => {
-                    // Payload comes from runtime packing — treat as may-escape unknown.
-                    escapes.insert(name.clone(), EscapeClass::Unknown);
-                }
-                MirOp::Set { name, value, .. } => {
-                    ensure(&mut escapes, name);
-                    // Only pure SSA copies alias — do not peel through Box/Unbox.
-                    if let MirExpr::Name(src) = value {
-                        ensure(&mut escapes, src);
-                        union(&mut parent, name, src);
-                    }
-                    // Allocation / box sites are still NoEscape until used
-                    seed_alloc(name, value, &mut escapes);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Params: enter as Unknown (ABI / caller-owned)
-    // (params appear as name@0 after SSA; mark any root with @0 that has no def)
-    // Uses will classify further.
-
-    // Walk all uses and raise escape classes on alias roots.
-    for b in &cfg.blocks {
-        for op in &b.ops {
-            match op {
-                MirOp::Set { value, .. } => {
-                    classify_expr_uses(value, UseCtx::Local, &mut escapes, &mut parent);
-                }
-                MirOp::Eval(value) => {
-                    classify_expr_uses(value, UseCtx::Eval, &mut escapes, &mut parent);
-                }
-                MirOp::FieldSet { base, value, .. } => {
-                    // base object mutated; value stored → heap escape
-                    mark_names_in(base, EscapeClass::Unknown, &mut escapes, &mut parent);
-                    mark_names_in(value, EscapeClass::EscapesToHeap, &mut escapes, &mut parent);
-                }
-                MirOp::IndexSet {
-                    base, index, value, ..
-                } => {
-                    mark_names_in(base, EscapeClass::Unknown, &mut escapes, &mut parent);
-                    classify_expr_uses(index, UseCtx::Local, &mut escapes, &mut parent);
-                    mark_names_in(value, EscapeClass::EscapesToHeap, &mut escapes, &mut parent);
-                }
-                MirOp::ListPush { base, value, .. } => {
-                    mark_names_in(base, EscapeClass::Unknown, &mut escapes, &mut parent);
-                    mark_names_in(value, EscapeClass::EscapesToHeap, &mut escapes, &mut parent);
-                }
-                MirOp::Phi { .. }
-                | MirOp::MatchPayload { .. }
-                | MirOp::TaskSpawn { .. }
-                | MirOp::TaskSpawnFn { .. }
-                | MirOp::TaskJoin { .. }
-                | MirOp::ScopeEnter { .. }
-                | MirOp::ScopeExit { .. }
-                | MirOp::ScopeRegister { .. }
-                | MirOp::ScopePromote { .. }
-                | MirOp::ScopeDisown { .. }
-                | MirOp::ScopeRelease { .. } => {}
-            }
-        }
-        match &b.term {
-            Terminator::ReturnOk(e, _) | Terminator::ReturnErr(e) => {
-                mark_names_in(
-                    e,
-                    EscapeClass::EscapesFromFunction,
-                    &mut escapes,
-                    &mut parent,
-                );
-            }
-            Terminator::Branch { cond, .. } => {
-                classify_expr_uses(cond, UseCtx::Local, &mut escapes, &mut parent);
-            }
-            Terminator::MatchTagged { scrutinee, .. } => {
-                // Tag packing may retain until match arms — local within function
-                classify_expr_uses(scrutinee, UseCtx::Local, &mut escapes, &mut parent);
-            }
-            _ => {}
-        }
-    }
-
-    // Flatten: every name reports root's class
-    let mut flat = HashMap::new();
-    for name in escapes.keys().cloned().collect::<Vec<_>>() {
-        let r = find(&mut parent, &name);
-        let c = escapes.get(&r).copied().unwrap_or(EscapeClass::Unknown);
-        flat.insert(name, c);
-    }
-    // Also store roots
-    for (k, v) in &escapes {
-        flat.entry(k.clone()).or_insert(*v);
-    }
-
-    // Elide NoEscape scalar boxes that are only unboxed.
-    elide_noescape_scalar_boxes(&mut cfg, &flat, &mut reprs);
-
-    (cfg, reprs, flat)
+    let escapes = alias::isolated(&cfg);
+    elide_noescape_scalar_boxes(&mut cfg, &escapes, &mut reprs);
+    (cfg, reprs, escapes)
 }
 
-fn ensure(escapes: &mut HashMap<String, EscapeClass>, name: &str) {
-    escapes
-        .entry(name.to_string())
-        .or_insert(EscapeClass::NoEscape);
-}
-
-fn seed_alloc(name: &str, value: &MirExpr, escapes: &mut HashMap<String, EscapeClass>) {
-    match value {
-        MirExpr::BoxValue { .. }
-        | MirExpr::ListLit(_)
-        | MirExpr::StructLit { .. }
-        | MirExpr::StringLit { .. }
-        | MirExpr::BytesLit { .. }
-        | MirExpr::LocatorLit { .. }
-        | MirExpr::LocatorInterp { .. }
-        | MirExpr::BytesInterp { .. }
-        | MirExpr::StringInterp { .. } => {
-            escapes.insert(name.to_string(), EscapeClass::NoEscape);
-        }
-        _ => {}
-    }
-}
-
-#[derive(Clone, Copy)]
-enum UseCtx {
-    Local,
-    Eval,
-}
-
-fn classify_expr_uses(
-    e: &MirExpr,
-    ctx: UseCtx,
-    escapes: &mut HashMap<String, EscapeClass>,
-    parent: &mut HashMap<String, String>,
-) {
-    match e {
-        MirExpr::Name(n) => {
-            // Bare name use without store/return is local (NoEscape raise nothing)
-            let _ = (n, ctx);
-        }
-        MirExpr::BoxValue { value, .. } => {
-            // Boxing does not by itself escape the *inner* native value.
-            classify_expr_uses(value, ctx, escapes, parent);
-        }
-        MirExpr::UnboxValue { value, .. } => {
-            classify_expr_uses(value, ctx, escapes, parent);
-        }
-        MirExpr::Unary { expr, .. } | MirExpr::Cast { expr, .. } => {
-            classify_expr_uses(expr, ctx, escapes, parent)
-        }
-        MirExpr::Binary { left, right, .. } => {
-            classify_expr_uses(left, ctx, escapes, parent);
-            classify_expr_uses(right, ctx, escapes, parent);
-        }
-        MirExpr::Call { target, args, .. } => match target {
-            CallTarget::Runtime { export } => {
-                if is_non_retaining_runtime(export) {
-                    // Args used locally by known intrinsic
-                    for a in args {
-                        classify_expr_uses(a, UseCtx::Local, escapes, parent);
-                    }
-                } else {
-                    for a in args {
-                        mark_names_in(a, EscapeClass::EscapesToCall, escapes, parent);
-                        classify_expr_uses(a, ctx, escapes, parent);
-                    }
-                }
-            }
-            CallTarget::Function { .. } => {
-                for a in args {
-                    mark_names_in(a, EscapeClass::EscapesToCall, escapes, parent);
-                    classify_expr_uses(a, ctx, escapes, parent);
-                }
-            }
-            CallTarget::Indirect { callee } => {
-                classify_expr_uses(callee, UseCtx::Local, escapes, parent);
-                for a in args {
-                    mark_names_in(a, EscapeClass::EscapesToCall, escapes, parent);
-                    classify_expr_uses(a, ctx, escapes, parent);
-                }
-            }
-        },
-        MirExpr::PrimCall { prim, args } => match prim {
-            MirPrim::ListLen | MirPrim::ListGetChecked => {
-                // Known non-retaining: list/index used without retaining the value.
-                for a in args {
-                    classify_expr_uses(a, UseCtx::Local, escapes, parent);
-                }
-            }
-        },
-        MirExpr::ListLit(items) => {
-            for it in items {
-                mark_names_in(it, EscapeClass::EscapesToHeap, escapes, parent);
-                classify_expr_uses(it, ctx, escapes, parent);
-            }
-        }
-        MirExpr::StructLit { fields, .. } => {
-            for (_, v) in fields {
-                mark_names_in(v, EscapeClass::EscapesToHeap, escapes, parent);
-                classify_expr_uses(v, ctx, escapes, parent);
-            }
-        }
-        MirExpr::StructTypeIs { value, .. } => {
-            classify_expr_uses(value, ctx, escapes, parent);
-        }
-        MirExpr::Index { base, index } => {
-            classify_expr_uses(base, ctx, escapes, parent);
-            classify_expr_uses(index, ctx, escapes, parent);
-        }
-        MirExpr::FieldGet { base, .. } => {
-            classify_expr_uses(base, ctx, escapes, parent);
-        }
-        MirExpr::StringInterp { parts }
-        | MirExpr::LocatorInterp { parts }
-        | MirExpr::BytesInterp { parts } => {
-            for p in parts {
-                if let StrPart::Name(n) = p {
-                    // String builder may retain stringified value briefly —
-                    // treat as call-like for safety of boxed values.
-                    mark_name(n, EscapeClass::EscapesToCall, escapes, parent);
-                }
-            }
-        }
-        MirExpr::ConstI64(_)
-        | MirExpr::ConstI32(_)
-        | MirExpr::ConstInt { .. }
-        | MirExpr::ConstBool(_)
-        | MirExpr::ConstF64(_)
-        | MirExpr::ConstF32(_)
-        | MirExpr::ConstDuration(_)
-        | MirExpr::StringLit { .. }
-        | MirExpr::BytesLit { .. }
-        | MirExpr::LocatorLit { .. }
-        | MirExpr::FnValue { .. } => {}
-        MirExpr::Range { start, end } => {
-            classify_expr_uses(start, ctx, escapes, parent);
-            classify_expr_uses(end, ctx, escapes, parent);
-        }
-    }
-}
-
-fn is_non_retaining_runtime(export: &str) -> bool {
-    // print, eq, ne, and list length/get style are non-retaining.
-    matches!(
-        export,
-        "print" | "eprint" | "eq" | "ne" | "list_len" | "list_get" | "list_get_unchecked"
-    ) || runtime_native_symbol(export).is_some_and(|s| {
-        s.contains("print")
-            || s.contains("_eq")
-            || s.contains("_ne")
-            || s.contains("list_len")
-            || s.contains("list_get")
-    })
-}
-
-fn mark_names_in(
-    e: &MirExpr,
-    class: EscapeClass,
-    escapes: &mut HashMap<String, EscapeClass>,
-    parent: &mut HashMap<String, String>,
-) {
-    match e {
-        MirExpr::Name(n) => mark_name(n, class, escapes, parent),
-        MirExpr::BoxValue { value, .. }
-        | MirExpr::UnboxValue { value, .. }
-        | MirExpr::Unary { expr: value, .. }
-        | MirExpr::Cast { expr: value, .. } => {
-            mark_names_in(value, class, escapes, parent);
-        }
-        MirExpr::Binary { left, right, .. } => {
-            mark_names_in(left, class, escapes, parent);
-            mark_names_in(right, class, escapes, parent);
-        }
-        MirExpr::Call { target, args, .. } => {
-            if let CallTarget::Indirect { callee } = target {
-                mark_names_in(callee, class, escapes, parent);
-            }
-            for a in args {
-                mark_names_in(a, class, escapes, parent);
-            }
-        }
-        MirExpr::PrimCall { args, .. } => {
-            for a in args {
-                mark_names_in(a, class, escapes, parent);
-            }
-        }
-        MirExpr::ListLit(xs) => {
-            for x in xs {
-                mark_names_in(x, class, escapes, parent);
-            }
-        }
-        MirExpr::StructLit { fields, .. } => {
-            for (_, v) in fields {
-                mark_names_in(v, class, escapes, parent);
-            }
-        }
-        MirExpr::StructTypeIs { value, .. } => {
-            mark_names_in(value, class, escapes, parent);
-        }
-        MirExpr::Index { base, index } => {
-            mark_names_in(base, class, escapes, parent);
-            mark_names_in(index, class, escapes, parent);
-        }
-        MirExpr::FieldGet { base, .. } => mark_names_in(base, class, escapes, parent),
-        MirExpr::StringInterp { parts }
-        | MirExpr::LocatorInterp { parts }
-        | MirExpr::BytesInterp { parts } => {
-            for p in parts {
-                if let StrPart::Name(n) = p {
-                    mark_name(n, class, escapes, parent);
-                }
-            }
-        }
-        MirExpr::Range { start, end } => {
-            mark_names_in(start, class, escapes, parent);
-            mark_names_in(end, class, escapes, parent);
-        }
-        _ => {}
-    }
-}
-
-fn mark_name(
-    name: &str,
-    class: EscapeClass,
-    escapes: &mut HashMap<String, EscapeClass>,
-    parent: &mut HashMap<String, String>,
-) {
-    let root = find(parent, name);
-    let cur = escapes.get(&root).copied().unwrap_or(EscapeClass::NoEscape);
-    escapes.insert(root, cur.meet(class));
-}
-
-fn find(parent: &mut HashMap<String, String>, name: &str) -> String {
-    if !parent.contains_key(name) {
-        parent.insert(name.to_string(), name.to_string());
-        return name.to_string();
-    }
-    let mut cur = name.to_string();
-    let mut path = Vec::new();
-    while let Some(p) = parent.get(&cur) {
-        if p == &cur {
-            break;
-        }
-        path.push(cur.clone());
-        cur = p.clone();
-    }
-    for n in path {
-        parent.insert(n, cur.clone());
-    }
-    cur
-}
-
-fn union(parent: &mut HashMap<String, String>, a: &str, b: &str) {
-    let ra = find(parent, a);
-    let rb = find(parent, b);
-    if ra != rb {
-        parent.insert(ra, rb);
-    }
+pub(crate) fn finish_program(functions: Vec<crate::MirFn>) -> Vec<crate::MirFn> {
+    let escapes = alias::program(&functions);
+    functions
+        .into_iter()
+        .zip(escapes)
+        .map(|(mut f, escapes)| {
+            elide_noescape_scalar_boxes(&mut f.cfg, &escapes, &mut f.reprs);
+            (f.cfg, f.reprs) = crate::simplify_local(f.cfg, f.reprs);
+            f.escapes = escapes;
+            f
+        })
+        .collect()
 }
 
 /// Rewrite `Unbox(Name(box), R)` → payload when `box` is NoEscape `BoxValue(_, R)`.
@@ -440,7 +85,7 @@ fn elide_noescape_scalar_boxes(
     escapes: &HashMap<String, EscapeClass>,
     reprs: &mut HashMap<String, MirRepr>,
 ) {
-    // Map: name → (inner expr, from repr) for NoEscape BoxValue defs
+    // Substitution must never re-run a call or a mutable read.
     let mut box_defs: HashMap<String, (MirExpr, MirRepr)> = HashMap::new();
     for b in &cfg.blocks {
         for op in &b.ops {
@@ -449,12 +94,11 @@ fn elide_noescape_scalar_boxes(
                 value: MirExpr::BoxValue { value, from },
                 ..
             } = op
+                && escapes.get(name).copied() == Some(EscapeClass::NoEscape)
+                && from.is_native_scalar()
+                && crate::simplify::is_pure_conversion_or_copy(value)
             {
-                if escapes.get(name).copied() == Some(EscapeClass::NoEscape)
-                    && from.is_native_scalar()
-                {
-                    box_defs.insert(name.clone(), ((**value).clone(), *from));
-                }
+                box_defs.insert(name.clone(), ((**value).clone(), *from));
             }
         }
     }
@@ -495,64 +139,7 @@ fn elide_noescape_scalar_boxes(
         b.term = elide_in_term(b.term.clone(), &box_defs);
     }
 
-    // DCE pure BoxValue sets that are now unused
-    let mut used = HashSet::new();
-    for b in &cfg.blocks {
-        for op in &b.ops {
-            match op {
-                MirOp::Phi { incomings, .. } => {
-                    for (_, n) in incomings {
-                        used.insert(n.clone());
-                    }
-                }
-                MirOp::Set { value, .. } => collect_uses(value, &mut used),
-                MirOp::Eval(v) => collect_uses(v, &mut used),
-                MirOp::FieldSet { base, value, .. } => {
-                    collect_uses(base, &mut used);
-                    collect_uses(value, &mut used);
-                }
-                MirOp::IndexSet {
-                    base, index, value, ..
-                } => {
-                    collect_uses(base, &mut used);
-                    collect_uses(index, &mut used);
-                    collect_uses(value, &mut used);
-                }
-                MirOp::ListPush { base, value, .. } => {
-                    collect_uses(base, &mut used);
-                    collect_uses(value, &mut used);
-                }
-                MirOp::MatchPayload { .. }
-                | MirOp::TaskSpawn { .. }
-                | MirOp::TaskSpawnFn { .. }
-                | MirOp::TaskJoin { .. }
-                | MirOp::ScopeEnter { .. }
-                | MirOp::ScopeExit { .. } => {}
-                MirOp::ScopeRegister { value }
-                | MirOp::ScopePromote { value, .. }
-                | MirOp::ScopeDisown { value }
-                | MirOp::ScopeRelease { value } => {
-                    collect_uses(value, &mut used);
-                }
-            }
-        }
-        match &b.term {
-            Terminator::Branch { cond, .. } => collect_uses(cond, &mut used),
-            Terminator::MatchTagged { scrutinee, .. } => collect_uses(scrutinee, &mut used),
-            Terminator::ReturnOk(e, _) | Terminator::ReturnErr(e) => collect_uses(e, &mut used),
-            _ => {}
-        }
-    }
-    for b in &mut cfg.blocks {
-        b.ops.retain(|op| match op {
-            MirOp::Set {
-                name,
-                value: MirExpr::BoxValue { .. },
-                ..
-            } if !used.contains(name) => false,
-            _ => true,
-        });
-    }
+    crate::simplify::dce_pure(cfg);
 }
 
 fn elide_in_term(term: Terminator, boxes: &HashMap<String, (MirExpr, MirRepr)>) -> Terminator {
@@ -585,18 +172,17 @@ fn elide_in_expr(e: MirExpr, boxes: &HashMap<String, (MirExpr, MirRepr)>) -> Mir
     match e {
         MirExpr::UnboxValue { value, to } => {
             let value = elide_in_expr(*value, boxes);
-            if let MirExpr::Name(n) = &value {
-                if let Some((inner, from)) = boxes.get(n) {
-                    if *from == to {
-                        return elide_in_expr(inner.clone(), boxes);
-                    }
-                }
+            if let MirExpr::Name(n) = &value
+                && let Some((inner, from)) = boxes.get(n)
+                && *from == to
+            {
+                return elide_in_expr(inner.clone(), boxes);
             }
             // Unbox(Box(x,R),R) structural
-            if let MirExpr::BoxValue { value: inner, from } = &value {
-                if *from == to {
-                    return elide_in_expr(*inner.clone(), boxes);
-                }
+            if let MirExpr::BoxValue { value: inner, from } = &value
+                && *from == to
+            {
+                return elide_in_expr(*inner.clone(), boxes);
             }
             MirExpr::UnboxValue {
                 value: Box::new(value),
@@ -690,53 +276,6 @@ fn infer_after_elide(e: &MirExpr) -> Option<MirRepr> {
         MirExpr::UnboxValue { to, .. } => Some(*to),
         MirExpr::BoxValue { .. } => Some(MirRepr::Boxed),
         _ => None,
-    }
-}
-
-fn collect_uses(e: &MirExpr, used: &mut HashSet<String>) {
-    match e {
-        MirExpr::Name(n) => {
-            used.insert(n.clone());
-        }
-        MirExpr::Unary { expr, .. }
-        | MirExpr::Cast { expr, .. }
-        | MirExpr::BoxValue { value: expr, .. }
-        | MirExpr::UnboxValue { value: expr, .. } => collect_uses(expr, used),
-        MirExpr::Binary { left, right, .. } => {
-            collect_uses(left, used);
-            collect_uses(right, used);
-        }
-        MirExpr::Call { args, .. } | MirExpr::PrimCall { args, .. } => {
-            for a in args {
-                collect_uses(a, used);
-            }
-        }
-        MirExpr::ListLit(xs) => {
-            for x in xs {
-                collect_uses(x, used);
-            }
-        }
-        MirExpr::StructLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_uses(v, used);
-            }
-        }
-        MirExpr::StructTypeIs { value, .. } => collect_uses(value, used),
-        MirExpr::Index { base, index } => {
-            collect_uses(base, used);
-            collect_uses(index, used);
-        }
-        MirExpr::FieldGet { base, .. } => collect_uses(base, used),
-        MirExpr::StringInterp { parts }
-        | MirExpr::LocatorInterp { parts }
-        | MirExpr::BytesInterp { parts } => {
-            for p in parts {
-                if let StrPart::Name(n) = p {
-                    used.insert(n.clone());
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1017,17 +556,6 @@ mod tests {
         let cfg = construct_ssa(cfg, &[]);
         let (cfg, reprs) = analyze_reprs(cfg, &[]);
         let (cfg, _, _) = analyze_escapes(cfg, reprs);
-        let has_box = cfg.blocks.iter().any(|b| {
-            b.ops.iter().any(|op| {
-                matches!(
-                    op,
-                    MirOp::Set {
-                        value: MirExpr::BoxValue { .. },
-                        ..
-                    }
-                )
-            })
-        });
         // Intermediate NoEscape boxes used only via unbox should be gone; a
         // return-boundary box from ABI lower may still remain.
         let intermediate_box = cfg.blocks.iter().any(|b| {
@@ -1043,7 +571,7 @@ mod tests {
             })
         });
         assert!(
-            !intermediate_box && !has_box || !intermediate_box,
+            !intermediate_box,
             "NoEscape box→unbox should elide intermediate boxes; cfg={cfg:?}"
         );
     }

@@ -1,0 +1,72 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name save
+    fn
+      param rows
+      param row
+      assign
+        target_push
+          name rows
+        name row
+      return
+        name row
+  bind_dollar
+    name fill
+    fn
+      param write
+      param rows
+      bind_dollar
+        name first
+        call
+          name write
+          name rows
+          list
+            number 10
+            number 20
+      expr_stmt
+        call
+          name write
+          name rows
+          list
+            number 30
+            number 40
+      return
+        name first
+  bind_dollar
+    name rows
+    list
+  bind_dollar
+    name first
+    call
+      name fill
+      name save
+      name rows
+  assign
+    target_index
+      name first
+      number 1
+    number 12
+  expr_stmt
+    call
+      field print
+        name io
+      call
+        field from_int
+          name str
+        binary Add
+          index
+            index
+              name rows
+              number 0
+            number 1
+          index
+            index
+              name rows
+              number 1
+            number 0

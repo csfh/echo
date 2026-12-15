@@ -57,7 +57,7 @@ structured MIR
   → SSA
   → analyze_reprs
   → simplify_local
-  → analyze_escapes (NoEscape box elision)
+  → escape::finish_program (whole-program aliases, escape classes, NoEscape box elision)
   → simplify_local
   → LLVM (verify ± default<On>)
 ```
@@ -69,6 +69,7 @@ structured MIR
 | `inject_lifetime` | Explicit scope ownership ops before CFG; `ScopePromote` lowers to **graph** promote (ADR 0016) |
 | `analyze_reprs` | Echo native vs boxed form for hyper-optimizable LLVM handoff |
 | `simplify_local` | Cancel redundant box/unbox and trivial copies at representation boundaries |
+| `escape::finish_program` | Combine call and container aliases with runtime ABI facts before scalar box elision |
 
 Floats live in the universal `i64` slot as boxed handles. Lowering reads the
 checker's `TypeTable`: a field read, index read or call the checker types as a
@@ -76,7 +77,48 @@ float is wrapped in `UnboxValue`. A float bound by a parameter, a `* v : xs`
 item over `list[float]`, a match payload (`$ v` / `! e`) or a task join
 (`- v = job` on `task[float]`) is rebound unboxed where it is bound. Arithmetic
 then sees native `f64` operands.
-| `analyze_escapes` | Classify escape with Echo ABI (e.g. non-retaining `runtime.print`); elide `NoEscape` scalar boxes |
+
+### Call and container aliases
+
+After every body has SSA form, `alias::program` computes which arguments a
+function may retain and which it may return. For example, these calls have
+different effects on the lifetime of `row`.
+
+```echo
+$ identity = (row) {
+    ^ row
+}
+
+$ save = (rows, row) {
+    ~ rows[] = row
+    ^ row
+}
+```
+
+Discarding `identity(row)` leaves `row` local. Discarding `save(rows, row)`
+still stores it in the heap. Returning either result also lets `row` escape
+the caller. The analysis applies the same rules through function values.
+
+1. A worklist propagates possible function bodies and container allocation
+   sites through copies, φ nodes, arguments, results, tagged payloads and
+   container accesses. A body is identified by module path and symbol.
+   Struct fields have separate slots per allocation site. All indices of a
+   list share one slot, including appends and iterator loads.
+2. A call adds edges for every feasible target. Unknown code may retain or
+   return its arguments and modify reachable containers. Exposing a callback
+   allows unknown inputs. Unresolved sources become opaque after known
+   targets converge, so a loop backedge can supply the first known target.
+3. Effects flow back to a fixed point. Each formal parameter summarizes
+   retention and return separately. At a call, retention always applies to
+   the actual argument. A returned alias also inherits uses of that call's
+   result. Heap slots can cross calls, so a returned load conservatively
+   raises the escape class of its possible stores.
+
+Target sets merge across callers and repeated allocations at a single site.
+Writes add possibilities even when they overwrite an earlier value. This can
+prevent an optimization. Only `NoEscape` scalar boxes with pure payloads
+qualify for substitution. A required ABI box stays live. The single-CFG
+`analyze_escapes` entry point treats missing callees as opaque.
 
 ### Scope ownership ops (MIR)
 
@@ -113,10 +155,13 @@ Targets LLVM only (ADR 0002) but does not embed LLVM types in the IR design.
   `m_std_bytes_echo_len`), not the absolute host path. Outside a project root,
   only `parent/file` is used. Virtual `runtime` keeps
   `__echo_runtime_export_*`.
-- Function values: `FnValue` (code pointer); `CallTarget::Indirect` for call
-  through a value. Direct `CallTarget::Function` when the bind resolves to a
-  known body symbol.
-- Each `MirFn` carries SSA `cfg`, `reprs`, and `escapes` (local escape classes).
+- `FnValue` names a closed body by module and symbol. `CallTarget::Indirect`
+  calls a function handle. `CallTarget::Function` calls a known body directly.
+  The handle carries a return shape and a host-specific code identity.
+  LLVM uses a code pointer. The playground uses a one-based index into the
+  current MIR program and checks the handle and index before dispatch.
+  Both hosts reject a plain callback in a result or option match.
+- Each `MirFn` carries SSA `cfg`, `reprs`, and `escapes` (per-name classes from the program analysis).
 - **Return shapes:** plain / result / option from syntax (`^` / `!`), not user
   type names (`MirRetShape`).
 - **Calls:** free, module export, `runtime.*` → `CallTarget::Runtime`, methods
