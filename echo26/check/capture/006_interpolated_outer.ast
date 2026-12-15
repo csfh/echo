@@ -1,0 +1,9 @@
+file
+  bind_dollar
+    name word
+    string_rich
+  bind_dollar
+    name read
+    fn
+      return
+        string_rich

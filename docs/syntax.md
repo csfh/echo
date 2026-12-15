@@ -331,7 +331,11 @@ $ add = (a, b) {
   kind of value as top-level free-fn binds.
 - **Functions are closed** (see `docs/semantics.md`): params, inner locals, `#`,
   imports; methods also get `.`. No outer `$`/`~` capture (no closures).
-- No shadowing inside bodies.
+- A parameter can reuse an outer spelling and denotes the argument throughout
+  the body. Local binds cannot shadow names in scope. Sibling blocks can
+  introduce the same spelling independently.
+- Reading an outer local through interpolation or writing an outer mutable
+  binding also counts as capture (`sem-capture`).
 - No implicit receiver — use explicit params (`greet(u)` if free).
 
 ## Import and export

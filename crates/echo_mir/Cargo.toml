@@ -12,7 +12,6 @@ echo_hir = { path = "../echo_hir" }
 echo_semantics = { path = "../echo_semantics" }
 echo_source = { path = "../echo_source" }
 echo_std = { path = "../echo_std", default-features = false }
-echo_syntax = { path = "../echo_syntax" }
 
 [dev-dependencies]
 echo_parser = { path = "../echo_parser" }

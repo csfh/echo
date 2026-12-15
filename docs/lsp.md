@@ -16,8 +16,8 @@ semantics, parsing, or resolution.
 | Capability | Source of truth |
 |------------|-----------------|
 | Diagnostics | `echo_pipeline::analyze` / same codes as `xo check` |
-| Hover / completion / signature help | semantic model + AST + index facts |
-| Go to definition / references / rename | AST name walk + binds + imports |
+| Hover / completion / signature help | checker types + AST + index facts |
+| Go to definition / references / rename | AST name spans + checker definition IDs |
 | Document / workspace symbols | `echo_index::extract` |
 | Formatting | `echo_parser::format_source` (same as `xo fmt`) |
 | Semantic tokens | shared lexer (+ AST roles when available) |
@@ -42,7 +42,10 @@ semantics, parsing, or resolution.
 - **Positions**: UTF-16 columns ([`position.rs`](../crates/echo_lsp/src/position.rs)).
 - **Workspace root**: `workspaceFolders[0]` preferred, then `rootUri` / `rootPath`.
 - **Rename**: in-document; refuses new names that would shadow existing binds
-  (language no-shadowing).
+  in overlapping scopes. Reassignments and interpolations refer to the original
+  declaration. A task capture links the parameter back to its source binding.
+  Same-spelled names in disjoint blocks or unrelated modules are independent.
+  A dynamically selected field with no unique target has no definition link.
 
 ## Run
 

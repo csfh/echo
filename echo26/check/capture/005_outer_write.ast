@@ -1,0 +1,10 @@
+file
+  bind_tilde
+    name count
+    number 0
+  bind_dollar
+    name change
+    fn
+      bind_tilde
+        name count
+        number 42

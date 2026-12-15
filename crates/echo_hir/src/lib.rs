@@ -12,7 +12,7 @@ use echo_ast::{
     BinaryOp, BindLeader, Expr, File, Ident, LoopKind, MatchArmKind, Stmt, StringKind, TaskBody,
     TaskJoinKind, UnaryOp, Width,
 };
-use echo_semantics::{ReturnShape, effects_in_stmts};
+use echo_semantics::{BindingKind, DefId, Resolution, ReturnShape, effects_in_stmts};
 use echo_source::Span;
 
 /// Stable crate identity for workspace linkage checks.
@@ -319,17 +319,21 @@ impl HirExpr {
 /// synthetic symbols (`__n_{id}`); top-level free binds reuse the bind name as
 /// the symbol for stable linkage only. No closure env — `docs/semantics.md`.
 #[must_use]
-pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
+pub fn lower_file(
+    file: &File,
+    import_modules: &HashSet<String>,
+    resolution: &Resolution,
+) -> HirModule {
     let mut bodies = Vec::new();
     let mut top = Vec::new();
     let mut methods: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut struct_fields: HashMap<String, Vec<HirStructField>> = HashMap::new();
     let mut next_body_id = 0u32;
     let mut cx = LowerCx {
-        import_modules,
         bodies: &mut bodies,
         next_body_id: &mut next_body_id,
-        fn_value_binds: vec![HashMap::new()],
+        resolution,
+        functions: HashMap::new(),
     };
 
     let stmts = group_control(&file.stmts);
@@ -344,10 +348,9 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
                 span,
             } => {
                 // Top-level free bind: symbol coincides with bind name (linkage).
-                let symbol = name.clone();
-                if let Some(frame) = cx.fn_value_binds.last_mut() {
-                    frame.insert(name.clone(), symbol.clone());
-                }
+                let symbol = name.name.clone();
+                cx.functions.insert(DefId(name.span), symbol.clone());
+                let name = cx.local(&name);
                 let body_hir = lower_block(&body, &mut cx);
                 cx.bodies.push(HirBody {
                     symbol: symbol.clone(),
@@ -382,22 +385,27 @@ pub fn lower_file(file: &File, import_modules: &HashSet<String>) -> HirModule {
 }
 
 struct LowerCx<'a> {
-    import_modules: &'a HashSet<String>,
     bodies: &'a mut Vec<HirBody>,
     next_body_id: &'a mut u32,
-    /// Stack of bind-name → body symbol (call resolution only).
-    fn_value_binds: Vec<HashMap<String, String>>,
+    resolution: &'a Resolution,
+    functions: HashMap<DefId, String>,
 }
 
 impl LowerCx<'_> {
-    /// Resolve bind name → body symbol when this name is a known function-value bind.
-    fn resolve_fn_symbol(&self, name: &str) -> Option<String> {
-        for m in self.fn_value_binds.iter().rev() {
-            if let Some(sym) = m.get(name) {
-                return Some(sym.clone());
-            }
-        }
-        None
+    fn local(&self, ident: &Ident) -> String {
+        self.resolution
+            .at(ident.span)
+            .map_or_else(|| ident.name.clone(), |d| d.local_name())
+    }
+
+    fn is_module(&self, ident: &Ident) -> bool {
+        self.resolution
+            .at(ident.span)
+            .is_some_and(|d| d.binding == BindingKind::Module)
+    }
+
+    fn resolve_fn_symbol(&self, span: Span) -> Option<String> {
+        self.functions.get(&self.resolution.id_at(span)?).cloned()
     }
 
     fn alloc_nested_symbol(&mut self) -> String {
@@ -410,7 +418,7 @@ impl LowerCx<'_> {
 enum Grouped {
     FnBind {
         leader: BindLeader,
-        name: String,
+        name: Ident,
         params: Vec<String>,
         body: Vec<Stmt>,
         return_shape: ReturnShape,
@@ -438,7 +446,7 @@ fn group_control(stmts: &[Stmt]) -> Vec<Grouped> {
                     let return_shape = effects_in_stmts(body).shape();
                     out.push(Grouped::FnBind {
                         leader: b.leader,
-                        name: b.name.name.clone(),
+                        name: b.name.clone(),
                         params: params.iter().map(|p| p.name.clone()).collect(),
                         body: body.clone(),
                         return_shape,
@@ -483,7 +491,7 @@ fn group_control(stmts: &[Stmt]) -> Vec<Grouped> {
                             let return_shape = effects_in_stmts(body).shape();
                             out.push(Grouped::FnBind {
                                 leader: b.leader,
-                                name: b.name.name.clone(),
+                                name: b.name.clone(),
                                 params: params.iter().map(|p| p.name.clone()).collect(),
                                 body: body.clone(),
                                 return_shape,
@@ -506,7 +514,6 @@ fn group_control(stmts: &[Stmt]) -> Vec<Grouped> {
 }
 
 fn lower_block(stmts: &[Stmt], cx: &mut LowerCx<'_>) -> Vec<HirStmt> {
-    cx.fn_value_binds.push(HashMap::new());
     let out: Vec<HirStmt> = group_control(stmts)
         .into_iter()
         .map(|g| match g {
@@ -520,9 +527,8 @@ fn lower_block(stmts: &[Stmt], cx: &mut LowerCx<'_>) -> Vec<HirStmt> {
             } => {
                 // Nested closed body: synthetic symbol; bind holds FnRef.
                 let symbol = cx.alloc_nested_symbol();
-                if let Some(frame) = cx.fn_value_binds.last_mut() {
-                    frame.insert(name.clone(), symbol.clone());
-                }
+                cx.functions.insert(DefId(name.span), symbol.clone());
+                let name = cx.local(&name);
                 let body_hir = lower_block(&body, cx);
                 cx.bodies.push(HirBody {
                     symbol: symbol.clone(),
@@ -542,7 +548,6 @@ fn lower_block(stmts: &[Stmt], cx: &mut LowerCx<'_>) -> Vec<HirStmt> {
             Grouped::Stmt(s) => lower_stmt(&s, cx),
         })
         .collect();
-    cx.fn_value_binds.pop();
     out
 }
 
@@ -567,13 +572,7 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     let return_shape = effects_in_stmts(body).shape();
                     let symbol = cx.alloc_nested_symbol();
                     let params: Vec<String> = captures.iter().map(|c| c.name.clone()).collect();
-                    // Bind capture names as params so lower_block resolves them.
-                    cx.fn_value_binds.push(HashMap::new());
-                    // Note: params are ordinary locals introduced when lowering the body
-                    // via HirBody.params; lower_block still needs the names in scope for
-                    // nested analysis — push a frame with param names as identity.
                     let body_hir = lower_block(body, cx);
-                    cx.fn_value_binds.pop();
                     cx.bodies.push(HirBody {
                         symbol: symbol.clone(),
                         params: params.clone(),
@@ -585,12 +584,23 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     // Evaluate capture names in the **parent** scope as spawn args.
                     let arg_hir: Vec<HirExpr> = captures
                         .iter()
-                        .map(|c| hexpr(c.span, HirExprKind::Name(c.name.clone())))
+                        .map(|c| {
+                            hexpr(
+                                c.span,
+                                HirExprKind::Name(
+                                    cx.resolution
+                                        .at(c.span)
+                                        .and_then(|d| d.captured)
+                                        .and_then(|id| cx.resolution.definition(id))
+                                        .map_or_else(|| c.name.clone(), |d| d.local_name()),
+                                ),
+                            )
+                        })
                         .collect();
                     HirStmt::TaskSpawnFn {
                         fn_symbol: symbol,
                         args: arg_hir,
-                        bind: s.bind.as_ref().map(|i| i.name.clone()),
+                        bind: s.bind.as_ref().map(|i| cx.local(i)),
                         span: s.span,
                     }
                 }
@@ -608,7 +618,7 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     });
                     HirStmt::TaskSpawn {
                         body_symbol: symbol,
-                        bind: s.bind.as_ref().map(|i| i.name.clone()),
+                        bind: s.bind.as_ref().map(|i| cx.local(i)),
                         span: s.span,
                     }
                 }
@@ -616,18 +626,14 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     // `+ f(args)` — prefer scheduling f itself with args.
                     if let Expr::Call { callee, args, .. } = e {
                         if let Expr::Name(n) = callee.as_ref() {
-                            let fn_symbol = cx
-                                .fn_value_binds
-                                .iter()
-                                .rev()
-                                .find_map(|frame| frame.get(&n.name).cloned())
-                                .unwrap_or_else(|| n.name.clone());
+                            let fn_symbol =
+                                cx.resolve_fn_symbol(n.span).unwrap_or_else(|| cx.local(n));
                             let arg_hir: Vec<HirExpr> =
                                 args.iter().map(|a| lower_expr(a, cx)).collect();
                             return HirStmt::TaskSpawnFn {
                                 fn_symbol,
                                 args: arg_hir,
-                                bind: s.bind.as_ref().map(|i| i.name.clone()),
+                                bind: s.bind.as_ref().map(|i| cx.local(i)),
                                 span: s.span,
                             };
                         }
@@ -639,13 +645,13 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     if let Expr::Call { callee, args, .. } = e {
                         if let Expr::Field { base, field, .. } = callee.as_ref() {
                             if let Expr::Name(m) = base.as_ref() {
-                                if cx.import_modules.contains(&m.name) {
+                                if cx.is_module(m) {
                                     let arg_hir: Vec<HirExpr> =
                                         args.iter().map(|a| lower_expr(a, cx)).collect();
                                     return HirStmt::TaskSpawnFn {
                                         fn_symbol: format!("{}.{}", m.name, field.name),
                                         args: arg_hir,
-                                        bind: s.bind.as_ref().map(|i| i.name.clone()),
+                                        bind: s.bind.as_ref().map(|i| cx.local(i)),
                                         span: s.span,
                                     };
                                 }
@@ -671,7 +677,7 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                     });
                     HirStmt::TaskSpawn {
                         body_symbol: symbol,
-                        bind: s.bind.as_ref().map(|i| i.name.clone()),
+                        bind: s.bind.as_ref().map(|i| cx.local(i)),
                         span: s.span,
                     }
                 }
@@ -693,31 +699,31 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                 HirStmt::TaskJoin {
                     body_symbol: Some(symbol),
                     handle: None,
-                    bind: bind.as_ref().map(|i| i.name.clone()),
+                    bind: bind.as_ref().map(|i| cx.local(i)),
                     span: s.span,
                 }
             }
             TaskJoinKind::Handle { bind, handle } => HirStmt::TaskJoin {
                 body_symbol: None,
                 handle: Some(lower_expr(handle, cx)),
-                bind: bind.as_ref().map(|i| i.name.clone()),
+                bind: bind.as_ref().map(|i| cx.local(i)),
                 span: s.span,
             },
         },
         GroupedStmt::Raw(Stmt::EffectBlock(s)) => HirStmt::EffectBlock {
-            bind: s.bind.as_ref().map(|i| i.name.clone()),
+            bind: s.bind.as_ref().map(|i| cx.local(i)),
             body: lower_block(&s.body, cx),
             span: s.span,
         },
         GroupedStmt::Raw(Stmt::Bind(b)) => HirStmt::Bind {
             leader: b.leader,
-            name: b.name.name.clone(),
+            name: cx.local(&b.name),
             init: b.init.as_ref().map(|e| lower_expr(e, cx)),
             span: b.span,
         },
         GroupedStmt::Raw(Stmt::Assign(a)) => match &a.target {
             echo_ast::AssignTarget::Name(n) => HirStmt::Assign {
-                name: n.name.clone(),
+                name: cx.local(n),
                 value: lower_expr(&a.value, cx),
                 span: a.span,
             },
@@ -756,7 +762,7 @@ fn lower_stmt(st: &GroupedStmt, cx: &mut LowerCx<'_>) -> HirStmt {
                 LoopKind::Infinite => HirLoopKind::Infinite,
                 LoopKind::While(e) => HirLoopKind::While(lower_expr(e, cx)),
                 LoopKind::For { item, iter } => HirLoopKind::For {
-                    item: item.name.clone(),
+                    item: cx.local(item),
                     iter: lower_expr(iter, cx),
                 },
             };
@@ -800,11 +806,11 @@ fn lower_match_arm(arm: &echo_ast::MatchArm, cx: &mut LowerCx<'_>) -> HirMatchAr
     let body = lower_block(&arm.body, cx);
     match &arm.kind {
         MatchArmKind::BindOk { name } => HirMatchArm::Ok {
-            name: name.name.clone(),
+            name: cx.local(name),
             body,
         },
         MatchArmKind::BindErr { name } => HirMatchArm::Err {
-            name: name.name.clone(),
+            name: cx.local(name),
             body,
         },
         MatchArmKind::Default => HirMatchArm::Default { body },
@@ -826,14 +832,14 @@ fn hexpr(span: Span, kind: HirExprKind) -> HirExpr {
 fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
     let span = e.span();
     let kind = match e {
-        Expr::Name(Ident { name, .. }) => {
+        Expr::Name(n) => {
             // Free function bind used as a **value** (not a call): emit FnRef so
             // nested free fns can pass/store outer function values without a local.
-            // Params/locals are not in fn_value_binds → stay Name.
-            if let Some(symbol) = cx.resolve_fn_symbol(name) {
+            // A parameter with the same spelling has its own DefId.
+            if let Some(symbol) = cx.resolve_fn_symbol(n.span) {
                 HirExprKind::FnRef { symbol }
             } else {
-                HirExprKind::Name(name.clone())
+                HirExprKind::Name(cx.local(n))
             }
         }
         Expr::Number { text, width, .. } => parse_number_kind(text, *width),
@@ -884,24 +890,22 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
             end: Box::new(lower_expr(end, cx)),
         },
         Expr::Call { callee, args, .. } => match callee.as_ref() {
-            Expr::Name(Ident { name, .. }) => {
+            Expr::Name(n) => {
                 let a: Vec<_> = args.iter().map(|a| lower_expr(a, cx)).collect();
-                if let Some(symbol) = cx.resolve_fn_symbol(name) {
+                if let Some(symbol) = cx.resolve_fn_symbol(n.span) {
                     // Known function-value bind → direct body call (same ABI).
                     HirExprKind::Call { symbol, args: a }
                 } else {
                     // Param/local holding a function value → call through value.
                     HirExprKind::CallValue {
-                        callee: Box::new(hexpr(callee.span(), HirExprKind::Name(name.clone()))),
+                        callee: Box::new(hexpr(callee.span(), HirExprKind::Name(cx.local(n)))),
                         args: a,
                     }
                 }
             }
             Expr::Field { base, field, .. } => match base.as_ref() {
-                Expr::Name(Ident {
-                    name: base_name, ..
-                }) if cx.import_modules.contains(base_name) => HirExprKind::ModuleCall {
-                    module: base_name.clone(),
+                Expr::Name(n) if cx.is_module(n) => HirExprKind::ModuleCall {
+                    module: n.name.clone(),
                     name: field.name.clone(),
                     args: args.iter().map(|a| lower_expr(a, cx)).collect(),
                 },
@@ -917,17 +921,15 @@ fn lower_expr(e: &Expr, cx: &mut LowerCx<'_>) -> HirExpr {
             },
         },
         Expr::Field { base, field, .. } => match base.as_ref() {
-            Expr::Name(Ident {
-                name: base_name, ..
-            }) => {
-                if cx.import_modules.contains(base_name) {
+            Expr::Name(n) => {
+                if cx.is_module(n) {
                     HirExprKind::ModuleField {
-                        module: base_name.clone(),
+                        module: n.name.clone(),
                         name: field.name.clone(),
                     }
                 } else {
                     HirExprKind::Field {
-                        base: Box::new(hexpr(base.span(), HirExprKind::Name(base_name.clone()))),
+                        base: Box::new(hexpr(base.span(), HirExprKind::Name(cx.local(n)))),
                         field: field.name.clone(),
                     }
                 }
@@ -1092,6 +1094,20 @@ mod tests {
         assert_eq!(parse_duration_nanos("1h").unwrap(), 3_600_000_000_000);
     }
 
+    fn checked_hir(file: &File, imports: &HashSet<String>) -> HirModule {
+        let modules = imports
+            .iter()
+            .map(|name| echo_semantics::ImportedModule {
+                name: name.clone(),
+                span: file.span,
+                exports: vec![],
+                suite: false,
+            })
+            .collect::<Vec<_>>();
+        let (_, types) = echo_semantics::check_file_typed(file, &modules);
+        lower_file(file, imports, &types.resolution)
+    }
+
     /// `+ module.f(args)` schedules the imported function itself, with the arguments
     /// lowered in the spawning scope (not wrapped in a closed zero-argument thunk).
     #[test]
@@ -1101,7 +1117,7 @@ mod tests {
         let parsed = parse(map.get(id).unwrap());
         let file = parsed.file.expect("ast");
         let names: HashSet<String> = ["other".to_string()].into_iter().collect();
-        let hir = lower_file(&file, &names);
+        let hir = checked_hir(&file, &names);
         let spawn = hir
             .entry
             .iter()
@@ -1124,7 +1140,7 @@ mod tests {
         let id = map.add("t.echo", "$ x = 1\n");
         let parsed = parse(map.get(id).unwrap());
         let file = parsed.file.expect("ast");
-        let hir = lower_file(&file, &HashSet::new());
+        let hir = checked_hir(&file, &HashSet::new());
         match &hir.entry[0] {
             HirStmt::Bind {
                 init: Some(e),
@@ -1145,7 +1161,7 @@ mod tests {
         let id = map.add("t.echo", "$ p = { x: 1, y: 2 }\n");
         let parsed = parse(map.get(id).unwrap());
         let file = parsed.file.expect("ast");
-        let hir = lower_file(&file, &HashSet::new());
+        let hir = checked_hir(&file, &HashSet::new());
         match &hir.entry[0] {
             HirStmt::Bind {
                 init: Some(e),
@@ -1175,7 +1191,7 @@ mod tests {
         let file = parsed.file.expect("ast");
         let mut imports = HashSet::new();
         imports.insert("io".into());
-        let hir = lower_file(&file, &imports);
+        let hir = checked_hir(&file, &imports);
         match &hir.entry[0] {
             HirStmt::Expr(e) => match &e.kind {
                 HirExprKind::ModuleCall { module, name, .. } => {
@@ -1194,7 +1210,7 @@ mod tests {
         let id = map.add("t.echo", "c.inc()\n");
         let parsed = parse(map.get(id).unwrap());
         let file = parsed.file.expect("ast");
-        let hir = lower_file(&file, &HashSet::new());
+        let hir = checked_hir(&file, &HashSet::new());
         match &hir.entry[0] {
             HirStmt::Expr(e) => match &e.kind {
                 HirExprKind::MethodCall {
@@ -1225,7 +1241,7 @@ $ apply = (x) {
         let id = map.add("t.echo", src);
         let parsed = parse(map.get(id).unwrap());
         let file = parsed.file.expect("ast");
-        let hir = lower_file(&file, &HashSet::new());
+        let hir = checked_hir(&file, &HashSet::new());
         assert!(
             hir.bodies.iter().any(|f| f.symbol == "apply"),
             "outer body symbol present"
@@ -1276,5 +1292,26 @@ $ apply = (x) {
             _ => None,
         });
         assert_eq!(call_sym, Some(nested[0].symbol.as_str()));
+    }
+    #[test]
+    fn parameter_hiding_a_free_function_calls_the_parameter() {
+        let mut map = SourceMap::new();
+        let id = map.add(
+            "t.echo",
+            "$ f = (n) {\n    ^ n\n}\n$ apply = (f) {\n    ^ f(2)\n}\n",
+        );
+        let file = parse(map.get(id).unwrap()).file.unwrap();
+        let hir = checked_hir(&file, &HashSet::new());
+        let body = hir.bodies.iter().find(|b| b.symbol == "apply").unwrap();
+        assert!(matches!(
+            &body.body[0],
+            HirStmt::Return {
+                value: Some(HirExpr {
+                    kind: HirExprKind::CallValue { .. },
+                    ..
+                }),
+                ..
+            }
+        ));
     }
 }

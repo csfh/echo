@@ -1,0 +1,4 @@
+$ word = "outer"
+$ read = () {
+    ^ "{word}"
+}

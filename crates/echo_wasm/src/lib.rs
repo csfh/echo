@@ -388,4 +388,12 @@ io.print("sum={sum}")
         assert!(json.contains("\"ok\":true"), "{json}");
         assert!(json.contains("sum=6"), "{json}");
     }
+    #[test]
+    fn playground_preserves_sibling_slots_in_interpolation() {
+        let result = run_source(
+            "/ std/io\n? 1 == 1 {\n    $ x = 21\n    io.print(\"{x}\")\n}\n? 2 == 2 {\n    $ x = \"hello\"\n    io.print(\"{x}\")\n}\n",
+        );
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.printed.as_deref(), Some("21\nhello\n"));
+    }
 }

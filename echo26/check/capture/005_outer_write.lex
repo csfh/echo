@@ -1,0 +1,16 @@
+leader_tilde
+ident
+eq
+number
+leader_dollar
+ident
+eq
+l_paren
+r_paren
+l_brace
+leader_tilde
+ident
+eq
+number
+r_brace
+eof

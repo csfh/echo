@@ -1,0 +1,16 @@
+file
+  bind_dollar
+    name xs
+    list
+      number 1
+  task_spawn
+    bind worker
+    block
+      return
+        index
+          name xs
+          number 0
+  task_join
+    bind value
+    handle
+      name worker

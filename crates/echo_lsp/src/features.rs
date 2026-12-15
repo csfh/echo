@@ -71,7 +71,7 @@ pub struct HoverInfo {
     pub range: LspRange,
 }
 
-/// Hover summary for the name under `pos` using shared semantic model + AST roles.
+/// Hover summary for the name under `pos` using the shared checker and AST roles.
 #[must_use]
 pub fn hover(
     product: &AnalysisProduct,
@@ -84,11 +84,11 @@ pub fn hover(
     let offset = position_to_byte(text, pos);
     let hit = name_at_offset(file, offset)?;
     let range = span_to_range(text, hit.span);
-    let contents = hover_text(module, &hit);
+    let contents = hover_text(product, module, &hit);
     Some(HoverInfo { contents, range })
 }
 
-fn hover_text(module: &AnalyzedModule, hit: &NameHit) -> String {
+fn hover_text(product: &AnalysisProduct, module: &AnalyzedModule, hit: &NameHit) -> String {
     let role = match hit.role {
         NameRole::BindDef => "bind",
         NameRole::StructDef => "struct",
@@ -99,12 +99,18 @@ fn hover_text(module: &AnalyzedModule, hit: &NameHit) -> String {
         NameRole::Use => "use",
         NameRole::Field => "field",
     };
-    if let Some(fact) = module.semantic.binds.get(&hit.name) {
+    if let Some((defining, fact)) = module.types.resolution.id_at(hit.span).and_then(|id| {
+        product
+            .modules
+            .iter()
+            .find_map(|m| Some((m, m.types.resolution.definition(id)?)))
+    }) {
         let kind = binding_kind_label(fact.binding);
         // The checker's type of this occurrence (use, bind name or parameter).
         let ty = module
             .types
             .of(hit.span)
+            .or_else(|| defining.types.of(fact.id.0))
             .map_or_else(|| "unknown".to_string(), Type::label);
         return format!("`{}` — {role}\n{kind}; {ty}", hit.name);
     }
@@ -171,113 +177,30 @@ fn definition_of(
     text: &str,
     hit: &NameHit,
 ) -> Option<Location> {
-    // Prefer semantic bind introduction span.
-    if let Some(fact) = module.semantic.binds.get(&hit.name) {
-        let def_text = module_text(&module.path, &HashMap::new());
-        let use_text = if def_text.is_empty() {
-            text
-        } else {
-            def_text.as_str()
-        };
+    let id = module.types.resolution.source_binding(hit.span)?;
+    let defining = product
+        .modules
+        .iter()
+        .find(|m| m.types.resolution.definition(id).is_some())?;
+    if defining.path == module.path {
         return Some(Location {
-            uri: path_to_uri(&module.path),
-            range: span_to_range(use_text, fact.span),
+            uri: path_to_uri(path),
+            range: span_to_range(text, id.0),
         });
     }
-
-    if let Some(file) = module.file.as_ref() {
-        let facts = extract(file);
-        if let Some(s) = facts.structs.iter().find(|s| s.name == hit.name) {
-            return Some(Location {
-                uri: path_to_uri(path),
-                range: span_to_range(text, s.span),
-            });
-        }
-        if let Some((_, _, span)) = facts.top_binds.iter().find(|(n, _, _)| n == &hit.name) {
-            return Some(Location {
-                uri: path_to_uri(path),
-                range: span_to_range(text, *span),
-            });
-        }
-        for s in &facts.structs {
-            if let Some(m) = s.members.iter().find(|m| m.name == hit.name) {
-                return Some(Location {
-                    uri: path_to_uri(path),
-                    range: span_to_range(text, m.span),
-                });
-            }
-        }
-    }
-
-    // Import module: jump to resolved module path.
-    if let Some(target) = module.imports.get(&hit.name) {
-        return Some(Location {
-            uri: path_to_uri(target),
-            range: LspRange {
-                start: Position {
-                    line: 0,
-                    character: 0,
-                },
-                end: Position {
-                    line: 0,
-                    character: 0,
-                },
-            },
-        });
-    }
-
-    // module.export field: resolve import base then export name in target.
-    if hit.role == NameRole::Field {
-        if let Some(loc) = resolve_import_export(product, module, &hit.name) {
-            return Some(loc);
-        }
-    }
-
-    // Fall back to first BindDef / StructDef of same name in this file.
-    if let Some(file) = module.file.as_ref() {
-        for n in collect_names(file) {
-            if n.name == hit.name
-                && matches!(
-                    n.role,
-                    NameRole::BindDef | NameRole::StructDef | NameRole::MemberDef | NameRole::Param
-                )
-            {
-                return Some(Location {
-                    uri: path_to_uri(path),
-                    range: span_to_range(text, n.span),
-                });
-            }
-        }
-    }
-    None
+    let source = analyzed_text(defining);
+    Some(Location {
+        uri: path_to_uri(&defining.path),
+        range: span_to_range(&source, id.0),
+    })
 }
 
-fn resolve_import_export(
-    product: &AnalysisProduct,
-    module: &AnalyzedModule,
-    export_name: &str,
-) -> Option<Location> {
-    // Search each imported module for export / bind / struct with that name.
-    for target in module.imports.values() {
-        let tm = module_for_path(product, target)?;
-        let ttext = module_text(target, &HashMap::new());
-        if let Some(file) = tm.file.as_ref() {
-            let facts = extract(file);
-            if let Some(e) = facts.exports.iter().find(|e| e.name == export_name) {
-                return Some(Location {
-                    uri: path_to_uri(target),
-                    range: span_to_range(&ttext, e.span),
-                });
-            }
-            if let Some((_, _, span)) = facts.top_binds.iter().find(|(n, _, _)| n == export_name) {
-                return Some(Location {
-                    uri: path_to_uri(target),
-                    range: span_to_range(&ttext, *span),
-                });
-            }
-        }
+fn analyzed_text(module: &AnalyzedModule) -> std::borrow::Cow<'_, str> {
+    if let Some(text) = &module.overlay {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(std::fs::read_to_string(&module.path).unwrap_or_default())
     }
-    None
 }
 
 /// Load module source text: overlay map first, then disk.
@@ -290,9 +213,7 @@ pub fn module_text(path: &Path, overlays: &HashMap<PathBuf, String>) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-// ── References ─────────────────────────────────────────────────────────────
-
-/// Find references to the name under `pos` in the current file (and same name in product modules when exported).
+/// References share the same definition even across an import edge.
 #[must_use]
 pub fn references(
     product: &AnalysisProduct,
@@ -311,53 +232,28 @@ pub fn references(
     let Some(hit) = name_at_offset(file, offset) else {
         return Vec::new();
     };
+    let Some(id) = module.types.resolution.source_binding(hit.span) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for n in references_to(file, &hit.name) {
-        if !include_declaration
-            && matches!(
-                n.role,
-                NameRole::BindDef | NameRole::StructDef | NameRole::MemberDef | NameRole::Param
-            )
-            && n.span == hit.span
-            && hit.role != NameRole::BindDef
-            && hit.role != NameRole::StructDef
-        {
-            // still include def if cursor was on a use — filter only when listing without decl
-        }
-        if !include_declaration
-            && matches!(
-                n.role,
-                NameRole::BindDef | NameRole::StructDef | NameRole::MemberDef | NameRole::Param
-            )
-        {
-            continue;
-        }
-        out.push(Location {
-            uri: path_to_uri(path),
-            range: span_to_range(text, n.span),
-        });
-    }
-    // Cross-module: same name in other analyzed modules (workspace-ish).
     for m in &product.modules {
-        if m.path == module.path {
-            continue;
-        }
-        let Some(f) = m.file.as_ref() else {
-            continue;
+        let Some(f) = m.file.as_ref() else { continue };
+        let disk;
+        let source = if m.path == module.path {
+            text
+        } else {
+            disk = analyzed_text(m);
+            disk.as_ref()
         };
-        let t = module_text(&m.path, &HashMap::new());
         for n in references_to(f, &hit.name) {
-            if !include_declaration
-                && matches!(
-                    n.role,
-                    NameRole::BindDef | NameRole::StructDef | NameRole::MemberDef
-                )
+            if m.types.resolution.source_binding(n.span) != Some(id)
+                || (!include_declaration && n.span == id.0)
             {
                 continue;
             }
             out.push(Location {
                 uri: path_to_uri(&m.path),
-                range: span_to_range(&t, n.span),
+                range: span_to_range(source, n.span),
             });
         }
     }
@@ -561,7 +457,8 @@ pub fn completion(
             }
         }
     } else {
-        for (name, fact) in &module.semantic.binds {
+        for fact in module.types.resolution.visible_at(offset as u32) {
+            let name = &fact.name;
             if prefix.is_empty() || name.starts_with(&prefix) {
                 items.push(CompletionItem {
                     label: name.clone(),
@@ -951,24 +848,25 @@ pub fn rename(
     let Some(hit) = name_at_offset(file, offset) else {
         return RenameResult::Err("no name at position".into());
     };
-    // Shadowing: new name must not already be bound unless it is the same name.
-    if new_name != hit.name {
-        if module.semantic.binds.contains_key(new_name) {
-            return RenameResult::Err(format!("rename would shadow existing bind `{new_name}`"));
-        }
-        if let Some(f) = module.file.as_ref() {
-            let facts = extract(f);
-            if facts.top_binds.iter().any(|(n, _, _)| n == new_name)
-                || facts.structs.iter().any(|s| s.name == new_name)
-            {
-                return RenameResult::Err(format!(
-                    "rename would shadow existing name `{new_name}`"
-                ));
-            }
-        }
+    let resolution = &module.types.resolution;
+    let Some(id) = resolution.source_binding(hit.span) else {
+        return RenameResult::Err("no resolved definition at position".into());
+    };
+    let Some(def) = resolution.definition(id) else {
+        return RenameResult::Err("definition is in another document".into());
+    };
+    if new_name != hit.name
+        && resolution.definitions().any(|d| {
+            d.name == new_name
+                && (resolution.contains(d.region, def.region)
+                    || resolution.contains(def.region, d.region))
+        })
+    {
+        return RenameResult::Err(format!("rename would shadow existing bind `{new_name}`"));
     }
     let mut edits: Vec<TextEdit> = references_to(file, &hit.name)
         .into_iter()
+        .filter(|n| resolution.source_binding(n.span) == Some(id))
         .map(|n| TextEdit {
             range: span_to_range(text, n.span),
             new_text: new_name.to_string(),
@@ -1354,5 +1252,79 @@ mod tests {
         let refs = references(&product, &path, src, pos, true);
         assert!(refs.len() >= 3, "{refs:?}");
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+    #[test]
+    fn references_and_rename_follow_the_definition_through_writes_and_interpolation() {
+        let src = "? 1 == 1 {\n    ~ x = 1\n    ~ x = 2\n    $ label = \"{x}\"\n}\n? 2 == 2 {\n    $ x = \"two\"\n    $ y = x\n}\n";
+        let path = temp_src("siblings", src);
+        let product = analysis_product(&path, &HashMap::new(), false);
+        assert!(product.is_ok());
+        let pos = byte_to_position(src, src.find("{x}").unwrap() as u32 + 1);
+        let def = definition(&product, &path, src, pos).unwrap();
+        assert_eq!(
+            def.range.start,
+            Position {
+                line: 1,
+                character: 6
+            }
+        );
+        let refs = references(&product, &path, src, pos, false);
+        assert_eq!(
+            refs.iter().map(|l| l.range.start.line).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        let RenameResult::Ok(edit) = rename(&product, &path, src, pos, "y") else {
+            panic!("disjoint scopes")
+        };
+        assert_eq!(edit.edits.len(), 3);
+        assert!(edit.edits.iter().all(|e| e.range.start.line < 4));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn qualified_names_select_the_right_export_and_use_overlay_positions() {
+        let src = "/ ./a\n/ ./b\n^ a.get() + b.get()\n";
+        let entry = temp_src("imports", src);
+        let dir = entry.parent().unwrap();
+        let a = dir.join("a.echo");
+        let b = dir.join("b.echo");
+        let library = "$ get = () {\n    ^ 42\n}\n\\ get\n";
+        fs::write(&a, library).unwrap();
+        fs::write(&b, library).unwrap();
+        let overlays = HashMap::from([(b.clone(), format!("; unsaved\n{library}"))]);
+        let product = analysis_product(&entry, &overlays, true);
+        assert!(product.is_ok(), "{:?}", product.diagnostics.items());
+        let pos = byte_to_position(src, src.rfind("get").unwrap() as u32);
+        let def = definition(&product, &entry, src, pos).unwrap();
+        assert_eq!(def.uri, path_to_uri(&b));
+        assert_eq!(
+            def.range.start,
+            Position {
+                line: 1,
+                character: 2
+            }
+        );
+        let refs = references(&product, &entry, src, pos, true);
+        assert_eq!(refs.len(), 3, "{refs:?}");
+        assert!(!refs.iter().any(|r| r.uri == path_to_uri(&a)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn member_definition_uses_the_checked_receiver() {
+        let src = "% a {\n    ~ n = 1\n}\n% b {\n    ~ n = 2\n}\n$ obj = b { n: 3 }\n^ obj.n\n";
+        let path = temp_src("members", src);
+        let product = analysis_product(&path, &HashMap::new(), false);
+        assert!(product.is_ok(), "{:?}", product.diagnostics.items());
+        let pos = byte_to_position(src, src.rfind(".n").unwrap() as u32 + 1);
+        assert_eq!(
+            definition(&product, &path, src, pos)
+                .unwrap()
+                .range
+                .start
+                .line,
+            4
+        );
+        assert_eq!(references(&product, &path, src, pos, true).len(), 3);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

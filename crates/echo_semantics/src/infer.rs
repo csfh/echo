@@ -12,7 +12,10 @@ use echo_source::Span;
 use crate::effect::{ReturnShape, effects_in_stmts};
 use crate::types::{Subst, Type, VarId};
 use crate::unify::unify;
-use crate::{BindingKind, ExportTypes, ImportedModule, StructMember, StructTypes};
+use crate::{
+    BindingKind, DefId, ExportTypes, ImportedModule, Lifetime, RegionType, Resolution,
+    StructMember, StructTypes,
+};
 
 /// Data field vs method slot on a `%` / `@` shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,13 +28,12 @@ enum FieldSlot {
 }
 
 struct Env {
-    scopes: Vec<HashMap<String, Type>>,
+    resolution: Resolution,
+    scopes: Vec<HashMap<DefId, Type>>,
     /// Struct name → field name → type (vars until constrained).
     structs: HashMap<String, HashMap<String, Type>>,
     /// Struct name → member name → data vs method (for lit checking).
     struct_slots: HashMap<String, HashMap<String, FieldSlot>>,
-    /// Function name → type (for top-level / local fns).
-    funs: HashMap<String, Type>,
     /// module → export → type
     modules: HashMap<String, HashMap<String, Type>>,
     subst: Subst,
@@ -67,12 +69,12 @@ struct Env {
 }
 
 impl Env {
-    fn new() -> Self {
+    fn new(resolution: Resolution) -> Self {
         Self {
+            resolution,
             scopes: vec![HashMap::new()],
             structs: HashMap::new(),
             struct_slots: HashMap::new(),
-            funs: HashMap::new(),
             modules: HashMap::new(),
             subst: Subst::new(),
             next_var: 0,
@@ -229,19 +231,36 @@ impl Env {
         }
     }
 
-    fn bind(&mut self, name: &str, ty: Type) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), ty);
+    fn bind(&mut self, span: Span, ty: Type) {
+        if let Some(id) = self.resolution.id_at(span) {
+            self.scopes.last_mut().unwrap().insert(id, ty.clone());
+            // An arm may refine an existing scrutinee. Preserve the type
+            // of the original occurrence outside the arm.
+            if id.0 == span {
+                self.types.insert(span, ty);
+            }
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<Type> {
-        for scope in self.scopes.iter().rev() {
-            if let Some(t) = scope.get(name) {
-                return Some(self.subst.apply(t));
-            }
+    fn lookup(&self, span: Span) -> Option<Type> {
+        let id = self.resolution.id_at(span)?;
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.get(&id))
+            .map(|t| self.apply(t))
+    }
+
+    fn imported(&mut self, m: &Ident, field: &Ident, span: Span) -> Option<Type> {
+        if self.resolution.at(m.span)?.binding != BindingKind::Module {
+            return None;
         }
-        None
+        let ty = self.modules.get(&m.name)?.get(&field.name)?.clone();
+        let ty = self.instantiate(&ty);
+        self.types.insert(m.span, Type::Module);
+        self.types.insert(field.span, ty.clone());
+        self.types.insert(span, ty.clone());
+        Some(ty)
     }
 
     fn apply(&self, t: &Type) -> Type {
@@ -260,6 +279,7 @@ impl Env {
 /// each expression, and of each bind name and parameter where it is declared.
 #[derive(Debug, Clone, Default)]
 pub struct TypeTable {
+    pub resolution: Resolution,
     exprs: HashMap<Span, Type>,
 }
 
@@ -267,7 +287,57 @@ impl TypeTable {
     /// Type of the expression at `span`, if the checker saw one there.
     #[must_use]
     pub fn of(&self, span: Span) -> Option<&Type> {
-        self.exprs.get(&span)
+        self.exprs
+            .get(&span)
+            .or_else(|| self.exprs.get(&self.resolution.id_at(span)?.0))
+    }
+
+    /// Resolve field tokens after inference, when receiver types have settled.
+    /// A dynamic field with no known receiver has no unique definition.
+    pub fn link_members(
+        &mut self,
+        modules: &HashMap<DefId, &HashMap<String, DefId>>,
+        structs: &HashMap<String, HashMap<String, DefId>>,
+        primary: &HashMap<String, DefId>,
+    ) {
+        for (span, name) in std::mem::take(&mut self.resolution.extensions) {
+            if let Some(id) = primary.get(&name) {
+                self.resolution.record(span, *id);
+            }
+        }
+        for (field, base, name) in std::mem::take(&mut self.resolution.members) {
+            let members = match self.of(base) {
+                Some(Type::Named(ty)) => structs.get(ty),
+                _ => self
+                    .resolution
+                    .id_at(base)
+                    .and_then(|id| modules.get(&id).copied()),
+            };
+            if let Some(id) = members.and_then(|m| m.get(&name)) {
+                self.resolution.record(field, *id);
+            }
+        }
+    }
+
+    /// Lifetime required at a typed occurrence. Actual heap ownership may be older.
+    pub fn region_type(&self, span: Span) -> Option<RegionType<'_>> {
+        let ty = self.of(span)?;
+        let lifetime = if ty.is_plain_word() {
+            Lifetime::Plain
+        } else if let Some(d) = self.resolution.at(span) {
+            if d.parameter {
+                Lifetime::Borrowed(d.id)
+            } else {
+                Lifetime::Scope(d.region)
+            }
+        } else {
+            self.resolution
+                .sites
+                .get(&span)
+                .copied()
+                .map_or(Lifetime::Dynamic, Lifetime::Scope)
+        };
+        Some(RegionType { ty, lifetime })
     }
 }
 
@@ -277,8 +347,9 @@ pub fn infer_file(
     file: &File,
     modules: &[ImportedModule],
     structs: &StructTypes,
+    resolution: Resolution,
 ) -> (Diagnostics, TypeTable, ExportTypes) {
-    let mut env = setup_infer_env(file, modules, structs);
+    let mut env = setup_infer_env(file, modules, structs, resolution);
     let suites: Vec<&str> = modules
         .iter()
         .filter(|m| m.suite)
@@ -298,7 +369,11 @@ pub fn infer_file(
     env.settle_fields();
     let mut exported_vars = Vec::new();
     for name in exported_names(file) {
-        if let Some(t) = env.lookup(name) {
+        if let Some(t) = env
+            .resolution
+            .root_binding(name)
+            .and_then(|id| env.lookup(id.0))
+        {
             collect_vars(&env.apply(&t), &mut exported_vars);
         }
         if let Some(members) = env.structs.get(name) {
@@ -318,7 +393,14 @@ pub fn infer_file(
         .iter()
         .map(|(span, ty)| (*span, env.subst.apply(ty)))
         .collect();
-    (env.diags, TypeTable { exprs }, exports)
+    (
+        env.diags,
+        TypeTable {
+            exprs,
+            resolution: env.resolution,
+        },
+        exports,
+    )
 }
 
 /// Names in the file's `\\ a, b` export lists.
@@ -346,7 +428,7 @@ fn export_types(env: &Env, file: &File) -> ExportTypes {
     for stmt in &file.stmts {
         match stmt {
             Stmt::Bind(b) => {
-                if let Some(t) = env.lookup(&b.name.name) {
+                if let Some(t) = env.lookup(b.name.span) {
                     out.binds.insert(b.name.name.clone(), env.apply(&t));
                 }
             }
@@ -382,7 +464,8 @@ fn export_types(env: &Env, file: &File) -> ExportTypes {
 /// Used by the REPL eager-eval hint so previews show `i32` / `i64` correctly.
 #[must_use]
 pub fn infer_last_expr_type(file: &File, modules: &[ImportedModule]) -> Option<Type> {
-    let mut env = setup_infer_env(file, modules, &StructTypes::new());
+    let (_, resolution) = crate::check::analyze(file, modules);
+    let mut env = setup_infer_env(file, modules, &StructTypes::new(), resolution);
     let last = file.stmts.last()?;
     let Stmt::Expr(expr) = last else {
         return None;
@@ -395,8 +478,13 @@ pub fn infer_last_expr_type(file: &File, modules: &[ImportedModule]) -> Option<T
     Some(env.apply(&ty))
 }
 
-fn setup_infer_env(file: &File, modules: &[ImportedModule], structs: &StructTypes) -> Env {
-    let mut env = Env::new();
+fn setup_infer_env(
+    file: &File,
+    modules: &[ImportedModule],
+    structs: &StructTypes,
+    resolution: Resolution,
+) -> Env {
+    let mut env = Env::new(resolution);
     for (name, members) in structs {
         import_struct(&mut env, name, members);
     }
@@ -428,7 +516,7 @@ fn setup_infer_env(file: &File, modules: &[ImportedModule], structs: &StructType
             exports.insert(e.name.clone(), ty);
         }
         env.modules.insert(m.name.clone(), exports);
-        env.bind(&m.name, Type::Module);
+        env.bind(m.span, Type::Module);
     }
 
     // Collect struct shapes (fields start as fresh vars).
@@ -473,6 +561,7 @@ fn register_struct(env: &mut Env, s: &StructStmt) {
             let fname = b.name.name.clone();
             if let Some(Expr::Fn { params, body, .. }) = &b.init {
                 let ft = infer_fn_type(env, params, body, Some(&sname));
+                env.types.insert(b.name.span, ft.clone());
                 env.structs
                     .entry(sname.clone())
                     .or_default()
@@ -526,7 +615,7 @@ fn register_struct(env: &mut Env, s: &StructStmt) {
             }
         }
     }
-    env.bind(&s.name.name, Type::Named(sname));
+    env.bind(s.name.span, Type::Named(sname));
 }
 
 fn shape_to_fn_type(env: &mut Env, shape: ReturnShape, arity: Option<usize>) -> Type {
@@ -544,33 +633,31 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
         Stmt::Bind(b) => {
             if let Some(Expr::Fn { params, body, span }) = &b.init {
                 let ft = infer_fn_type(env, params, body, None);
-                env.bind(&b.name.name, ft.clone());
-                env.types.insert(b.name.span, ft.clone());
-                env.funs.insert(b.name.name.clone(), ft);
-                let _ = span;
+                env.types.insert(*span, ft.clone());
+                env.bind(b.name.span, ft);
             } else if let Some(init) = &b.init {
                 let ty = infer_expr(env, init);
                 env.types.insert(b.name.span, ty.clone());
                 if b.leader == BindLeader::Tilde {
-                    if let Some(old) = env.lookup(&b.name.name) {
+                    if let Some(old) = env.lookup(b.name.span) {
                         env.unify(&old, &ty, b.name.span);
                     } else {
-                        env.bind(&b.name.name, ty);
+                        env.bind(b.name.span, ty);
                     }
                 } else {
-                    env.bind(&b.name.name, ty);
+                    env.bind(b.name.span, ty);
                 }
             } else {
                 // bare field in struct already registered; top-level bare rare
                 let v = env.fresh();
-                env.bind(&b.name.name, v);
+                env.bind(b.name.span, v);
             }
         }
         Stmt::Assign(a) => {
             let vty = infer_expr(env, &a.value);
             match &a.target {
                 echo_ast::AssignTarget::Name(n) => {
-                    if let Some(old) = env.lookup(&n.name) {
+                    if let Some(old) = env.lookup(n.span) {
                         env.unify(&old, &vty, n.span);
                     }
                 }
@@ -706,7 +793,7 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
                         }
                     };
                     env.push();
-                    env.bind(&item.name, elem);
+                    env.bind(item.span, elem);
                     for st in &s.body {
                         infer_stmt(env, st);
                     }
@@ -735,11 +822,8 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
                     }
                     MatchArmKind::Type { name } => {
                         // Refine name scrutinee to this struct type for the arm body.
-                        if let Expr::Name(Ident {
-                            name: scrut_name, ..
-                        }) = &s.scrutinee
-                        {
-                            env.bind(scrut_name, Type::Named(name.name.clone()));
+                        if let Expr::Name(scrutinee) = &s.scrutinee {
+                            env.bind(scrutinee.span, Type::Named(name.name.clone()));
                         }
                     }
                     MatchArmKind::BindOk { name } => {
@@ -748,14 +832,14 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
                             Type::Result { ok, .. } => env.apply(&ok),
                             _ => env.fresh(),
                         };
-                        env.bind(&name.name, payload);
+                        env.bind(name.span, payload);
                     }
                     MatchArmKind::BindErr { name } => {
                         let payload = match env.apply(&scrut) {
                             Type::Result { err, .. } => env.apply(&err),
                             _ => env.fresh(),
                         };
-                        env.bind(&name.name, payload);
+                        env.bind(name.span, payload);
                     }
                     MatchArmKind::Default => {}
                 }
@@ -782,11 +866,17 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
                     // its outer type (a fresh variable let a use re-type it).
                     let outer: Vec<Type> = captures
                         .iter()
-                        .map(|c| infer_expr(env, &echo_ast::Expr::Name(c.clone())))
+                        .map(|c| {
+                            env.resolution
+                                .at(c.span)
+                                .and_then(|d| d.captured)
+                                .and_then(|id| env.lookup(id.0))
+                                .unwrap_or_else(|| env.fresh())
+                        })
                         .collect();
                     env.push();
                     for (c, t) in captures.iter().zip(outer) {
-                        env.bind(&c.name, t);
+                        env.bind(c.span, t);
                     }
                     let slot = with_own_return(env, |env| {
                         for st in body {
@@ -798,7 +888,7 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
                 }
             };
             if let Some(name) = &s.bind {
-                env.bind(&name.name, Type::Task(Box::new(result)));
+                env.bind(name.span, Type::Task(Box::new(result)));
             }
         }
         Stmt::EffectBlock(s) => {
@@ -813,14 +903,14 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
             env.pop();
             if let Some(name) = &s.bind {
                 // Outcome is dynamic value (ok payload or err payload).
-                env.bind(&name.name, Type::Value);
+                env.bind(name.span, Type::Value);
             }
         }
         Stmt::TaskJoin(s) => match &s.kind {
             echo_ast::TaskJoinKind::Block { bind, body } => {
                 let slot = with_own_return(env, |env| infer_block(env, body));
                 if let Some(name) = bind {
-                    env.bind(&name.name, joined(slot, body));
+                    env.bind(name.span, joined(slot, body));
                 }
             }
             echo_ast::TaskJoinKind::Handle { bind, handle } => {
@@ -829,7 +919,7 @@ fn infer_stmt(env: &mut Env, stmt: &Stmt) {
                 env.unify(&h, &Type::Task(Box::new(result.clone())), handle.span());
                 if let Some(name) = bind {
                     let result = env.apply(&result);
-                    env.bind(&name.name, result);
+                    env.bind(name.span, result);
                 }
             }
         },
@@ -900,8 +990,7 @@ fn infer_fn_type(
         env.method_receiver = Some(sname.to_string());
     }
     for (p, t) in params.iter().zip(param_tys.iter()) {
-        env.bind(&p.name, t.clone());
-        env.types.insert(p.span, t.clone());
+        env.bind(p.span, t.clone());
     }
     for st in body {
         infer_stmt(env, st);
@@ -1009,7 +1098,7 @@ fn pin_free_param_vars(env: &mut Env, t: &Type) {
 
 fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
     let ty = match expr {
-        Expr::Name(n) => env.lookup(&n.name).unwrap_or_else(|| env.fresh()),
+        Expr::Name(n) => env.lookup(n.span).unwrap_or_else(|| env.fresh()),
         Expr::Number { text, width, .. } => match width {
             Some(Width::I8) => Type::Int8,
             Some(Width::I16) => Type::Int16,
@@ -1194,10 +1283,8 @@ fn infer_expr(env: &mut Env, expr: &Expr) -> Type {
         Expr::Field { base, field, span } => {
             // module.export
             if let Expr::Name(m) = base.as_ref() {
-                if let Some(exports) = env.modules.get(&m.name).cloned() {
-                    if let Some(t) = exports.get(&field.name) {
-                        return env.instantiate(t);
-                    }
+                if let Some(t) = env.imported(m, field, *span) {
+                    return t;
                 }
             }
             let bty = infer_expr(env, base);
@@ -1540,10 +1627,8 @@ fn numeric_binop(env: &mut Env, lt: &Type, rt: &Type, span: Span, _is_div: bool)
 fn infer_callee(env: &mut Env, expr: &Expr) -> Type {
     if let Expr::Field { base, field, span } = expr {
         if let Expr::Name(m) = base.as_ref() {
-            if let Some(exports) = env.modules.get(&m.name).cloned() {
-                if let Some(t) = exports.get(&field.name) {
-                    return env.instantiate(t);
-                }
+            if let Some(t) = env.imported(m, field, *span) {
+                return t;
             }
         }
         let bty = infer_expr(env, base);

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use crate::scalars::Place;
 use crate::{BodyTypes, MirExpr, MirStmt, StrPart};
 
 /// Function root scope id.
@@ -16,8 +17,11 @@ struct Ctx {
     open: Vec<u32>,
     loop_scopes: Vec<u32>,
     next_id: u32,
-    /// Bind name → scope that **owns** the binding (introduction scope).
-    bind_scope: HashMap<String, u32>,
+    /// A lexical region can split into several dynamic frames when lowering
+    /// effects. Keep the definition as well as the region in the frame key.
+    owners: HashMap<Place, u32>,
+    /// Lowering temporaries and hand-built MIR have no source definition.
+    synthetic: HashMap<String, u32>,
     /// Checker facts: which names never hold a heap handle.
     types: BodyTypes,
 }
@@ -43,22 +47,26 @@ impl Ctx {
         *self.open.last().unwrap_or(&ROOT_SCOPE)
     }
 
-    /// Leave the innermost scope. The names it introduced die with it: forgetting them is what
-    /// lets a sibling block bind the same name afresh. Left in `bind_scope`, a dead owner makes
-    /// the sibling's `$ x = …` look like a reassignment of an outer variable, and its value is
-    /// promoted into a scope that has already exited ("promote to non-open scope").
+    fn owner(&self, name: &str) -> Option<u32> {
+        match self.types.places.get(name) {
+            Some(Place::Borrowed(_)) => Some(ROOT_SCOPE),
+            Some(place) => self.owners.get(place).copied(),
+            None => self.synthetic.get(name).copied(),
+        }
+    }
+
+    fn introduce(&mut self, name: &str, frame: u32) {
+        if let Some(&place) = self.types.places.get(name) {
+            self.owners.insert(place, frame);
+        } else {
+            self.synthetic.insert(name.into(), frame);
+        }
+    }
+
     fn close_scope(&mut self) {
-        let Some(id) = self.open.pop() else {
-            return;
-        };
-        let dead: Vec<String> = self
-            .bind_scope
-            .iter()
-            .filter(|&(_, &owner)| owner == id)
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in dead {
-            self.bind_scope.remove(&name);
+        if let Some(id) = self.open.pop() {
+            self.owners.retain(|_, frame| *frame != id);
+            self.synthetic.retain(|_, frame| *frame != id);
         }
     }
 }
@@ -195,7 +203,8 @@ pub fn inject_lifetime(body: Vec<MirStmt>, types: &BodyTypes) -> Vec<MirStmt> {
         open: vec![ROOT_SCOPE],
         loop_scopes: Vec::new(),
         next_id: 1,
-        bind_scope: HashMap::new(),
+        owners: HashMap::new(),
+        synthetic: HashMap::new(),
         types: types.clone(),
     };
     let mut out = Vec::with_capacity(body.len() + 4);
@@ -280,7 +289,7 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx) -> Vec<MirStmt> {
             let mut ok_b = Vec::new();
             ok_b.push(MirStmt::ScopeEnter { id: ok_sid });
             if let Some(n) = ok_name.as_ref().filter(|n| !ctx.types.is_scalar(n)) {
-                ctx.bind_scope.insert(n.clone(), ok_sid);
+                ctx.introduce(n, ok_sid);
                 ok_b.push(MirStmt::ScopeRegister {
                     value: MirExpr::Name(n.clone()),
                 });
@@ -294,7 +303,7 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx) -> Vec<MirStmt> {
             let mut err_b = Vec::new();
             err_b.push(MirStmt::ScopeEnter { id: err_sid });
             if let Some(n) = err_name.as_ref().filter(|n| !ctx.types.is_scalar(n)) {
-                ctx.bind_scope.insert(n.clone(), err_sid);
+                ctx.introduce(n, err_sid);
                 err_b.push(MirStmt::ScopeRegister {
                     value: MirExpr::Name(n.clone()),
                 });
@@ -329,7 +338,7 @@ fn rewrite_stmt(s: &MirStmt, ctx: &mut Ctx) -> Vec<MirStmt> {
             let mut v = vec![s.clone()];
             if let Some(name) = bind {
                 let current = ctx.current();
-                ctx.bind_scope.insert(name.clone(), current);
+                ctx.introduce(name, current);
                 v.push(MirStmt::ScopeRegister {
                     value: MirExpr::Name(name.clone()),
                 });
@@ -349,10 +358,10 @@ fn rewrite_set(
     let current = ctx.current();
     let mut v = Vec::new();
 
-    if !ctx.bind_scope.contains_key(name) {
-        ctx.bind_scope.insert(name.to_string(), current);
-    }
-    let target = *ctx.bind_scope.get(name).unwrap_or(&current);
+    let target = ctx.owner(name).unwrap_or_else(|| {
+        ctx.introduce(name, current);
+        current
+    });
 
     if ctx.types.is_scalar(name) {
         return vec![MirStmt::Set {
@@ -499,7 +508,7 @@ fn rewrite_loop(
     ctx.open.push(body_sid);
     ctx.loop_scopes.push(body_sid);
     if let Some(item) = for_item {
-        ctx.bind_scope.insert(item.to_string(), body_sid);
+        ctx.introduce(item, body_sid);
     }
     let mut b = Vec::new();
     b.push(MirStmt::ScopeEnter { id: body_sid });
@@ -648,7 +657,7 @@ fn expr_may_own(e: &MirExpr) -> bool {
 /// Promote target when storing into a container: the container bind's owning scope.
 fn store_promote_target(base: &MirExpr, ctx: &Ctx) -> Option<u32> {
     match base {
-        MirExpr::Name(n) => Some(ctx.bind_scope.get(n).copied().unwrap_or(ROOT_SCOPE)),
+        MirExpr::Name(n) => Some(ctx.owner(n).unwrap_or(ROOT_SCOPE)),
         MirExpr::FieldGet { base, .. } => store_promote_target(base, ctx),
         MirExpr::Index { base, .. } => store_promote_target(base, ctx),
         _ => {
@@ -2045,15 +2054,16 @@ mod tests {
             open: vec![ROOT_SCOPE, 1],
             loop_scopes: vec![],
             next_id: 2,
-            bind_scope: HashMap::new(),
+            owners: HashMap::new(),
+            synthetic: HashMap::new(),
             types: BodyTypes::default(),
         };
-        ctx.bind_scope.insert("inner".into(), 1);
-        ctx.bind_scope.insert("outer".into(), ROOT_SCOPE);
+        ctx.introduce("inner", 1);
+        ctx.introduce("outer", ROOT_SCOPE);
         ctx.close_scope();
         assert_eq!(ctx.open, vec![ROOT_SCOPE]);
-        assert!(!ctx.bind_scope.contains_key("inner"));
-        assert_eq!(ctx.bind_scope.get("outer"), Some(&ROOT_SCOPE));
+        assert_eq!(ctx.owner("inner"), None);
+        assert_eq!(ctx.owner("outer"), Some(ROOT_SCOPE));
     }
 
     /// `~ xs[i()] = tick()` in a nested scope: the promote and the store share

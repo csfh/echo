@@ -21,8 +21,8 @@ echo_pipeline::analyze / compile_to_llvm   ← hosts call this (xo, tests)
     ├─ echo_parser          Parsed { File }  (echo_ast types)
     ├─ echo_index           ModuleFacts
     ├─ echo_resolver        closed graph, imports, %/@ merge
-    ├─ echo_semantics       validate → Diagnostics
-    ├─ AnalysisProduct      File + HIR + TypeTable + bind names + import/method facts + spans
+    ├─ echo_semantics       resolve names and infer → TypeTable + Diagnostics
+    ├─ AnalysisProduct      File + HIR + TypeTable (DefId, regions) + import/method facts + spans
     ├─ MIR SSA CFG          structured → CFG → φ/rename; codegen consumes cfg
     │         │ only if is_ok()
     ├─ echo_mir             MirProgram (structured executable IR)
@@ -55,7 +55,7 @@ There is no bytecode VM. AOT and JIT share `echo_runtime` symbols
 | `echo_parser` | Parse → AST |
 | `echo_index` | Module facts for the graph |
 | `echo_resolver` | Multi-file graph, import paths, struct merge |
-| `echo_semantics` | Local scopes, binds, receivers, kinds/infer |
+| `echo_semantics` | Definition IDs, lexical regions, receivers, type inference |
 | `echo_pipeline` | **Shared analyze/compile entry**; `AnalysisProduct` |
 | `echo_hir` | Source-shaped IR + import classification + methods + spans |
 | `echo_mir` | Backend-neutral structured executable IR |

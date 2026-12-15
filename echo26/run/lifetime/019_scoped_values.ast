@@ -1,0 +1,49 @@
+file
+  import
+    seg std
+    seg io
+  import
+    seg std
+    seg str
+  bind_dollar
+    name input
+    number 21
+  bind_tilde
+    name rows
+    list
+      string_rich
+  if
+    binary Gt
+      name input
+      number 0
+    bind_dollar
+      name item
+      name input
+    bind_tilde
+      name rows
+      list
+        call
+          field from_int
+            name str
+          binary Mul
+            name item
+            number 2
+  if
+    binary Eq
+      name input
+      number 21
+    bind_dollar
+      name item
+      string_rich
+    expr_stmt
+      call
+        field print
+          name io
+        string_rich
+    expr_stmt
+      call
+        field print
+          name io
+        index
+          name rows
+          number 0

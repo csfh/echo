@@ -393,13 +393,7 @@ pub enum MirExpr {
     },
 }
 
-/// One piece of a rich interpolated string.
-#[derive(Debug, Clone)]
-pub enum StrPart {
-    Lit(Vec<u8>),
-    /// Local / const name evaluated as value then stringified.
-    Name(String),
-}
+pub use echo_semantics::{StrPart, decode_rich_parts};
 
 #[derive(Debug)]
 pub struct LoweredProgram {
@@ -1728,6 +1722,26 @@ fn unbox_typed_float(e: &HirExpr, types: &TypeTable, lowered: MirExpr) -> MirExp
     }
 }
 
+fn resolve_interpolation(
+    mut value: MirExpr,
+    types: &TypeTable,
+    span: echo_source::Span,
+) -> MirExpr {
+    if let MirExpr::StringInterp { parts }
+    | MirExpr::BytesInterp { parts }
+    | MirExpr::LocatorInterp { parts } = &mut value
+    {
+        for part in parts {
+            if let StrPart::Name(name) = part {
+                if let Some(d) = types.resolution.interpolation(span, name) {
+                    *name = d.local_name();
+                }
+            }
+        }
+    }
+    value
+}
+
 fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> Option<MirExpr> {
     #[allow(unused_variables)]
     let Lower {
@@ -1766,7 +1780,7 @@ fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> O
         },
         HirExprKind::Bool(b) => Some(MirExpr::ConstBool(*b)),
         HirExprKind::StringLit { kind, raw } => match decode_string_to_mir(*kind, raw, const_env) {
-            Ok(e) => Some(e),
+            Ok(value) => Some(resolve_interpolation(value, types, e.span)),
             Err(msg) => {
                 diags.push(
                     Diagnostic::error(msg)
@@ -1777,7 +1791,7 @@ fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> O
             }
         },
         HirExprKind::BytesLit { kind, raw } => match decode_bytes_to_mir(*kind, raw, const_env) {
-            Ok(e) => Some(e),
+            Ok(value) => Some(resolve_interpolation(value, types, e.span)),
             Err(msg) => {
                 diags.push(
                     Diagnostic::error(msg)
@@ -1790,7 +1804,7 @@ fn lower_expr_untyped(e: &HirExpr, cx: &Lower<'_>, diags: &mut Diagnostics) -> O
         HirExprKind::Duration { nanos } => Some(MirExpr::ConstDuration(*nanos)),
         HirExprKind::LocatorLit { kind, raw } => match decode_locator_to_mir(*kind, raw, const_env)
         {
-            Ok(e) => Some(e),
+            Ok(value) => Some(resolve_interpolation(value, types, e.span)),
             Err(msg) => {
                 diags.push(
                     Diagnostic::error(msg)
@@ -2518,79 +2532,6 @@ fn decode_pure(raw: &str) -> Result<Vec<u8>, String> {
     Ok(b[1..b.len() - 1].to_vec())
 }
 
-/// Parse rich string into literal / `{name}` parts (escapes applied in lit parts).
-pub fn decode_rich_parts(raw: &str) -> Result<Vec<StrPart>, String> {
-    let b = raw.as_bytes();
-    if b.len() < 2 || b[0] != b'"' || b[b.len() - 1] != b'"' {
-        return Err(format!("invalid rich string token `{raw}`"));
-    }
-    let inner = &b[1..b.len() - 1];
-    let mut parts = Vec::new();
-    let mut lit = Vec::new();
-    let mut i = 0;
-    while i < inner.len() {
-        if inner[i] == b'\\' {
-            i += 1;
-            if i >= inner.len() {
-                return Err("rich string ends with lone backslash".into());
-            }
-            match echo_syntax::decode_escape(&inner[i..]) {
-                Ok((byte, n)) => {
-                    lit.push(byte);
-                    i += n;
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-            continue;
-        }
-        if inner[i] == b'{' {
-            // Flush lit, parse name until `}`.
-            if !lit.is_empty() {
-                parts.push(StrPart::Lit(std::mem::take(&mut lit)));
-            }
-            i += 1;
-            let start = i;
-            while i < inner.len() && inner[i] != b'}' {
-                i += 1;
-            }
-            if i >= inner.len() {
-                return Err("unclosed `{` in rich string".into());
-            }
-            let name = std::str::from_utf8(&inner[start..i])
-                .map_err(|_| "invalid UTF-8 in interpolation name".to_string())?
-                .to_string();
-            // `{name}` local/const, or `{.field}` receiver field (method body).
-            let ok = if let Some(field) = name.strip_prefix('.') {
-                !field.is_empty()
-                    && field
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            } else {
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            };
-            if !ok {
-                return Err(format!("invalid interpolation name `{{{name}}}`"));
-            }
-            parts.push(StrPart::Name(name));
-            i += 1; // skip `}`
-            continue;
-        }
-        lit.push(inner[i]);
-        i += 1;
-    }
-    if !lit.is_empty() {
-        parts.push(StrPart::Lit(lit));
-    }
-    Ok(parts)
-}
-
 #[allow(dead_code)]
 fn _hir_body(_: &HirBody) {}
 
@@ -3231,9 +3172,9 @@ mod tests {
         let (_, types) = echo_semantics::check_file_typed(&file, &[]);
         let path = PathBuf::from("t.echo");
         let input = ModuleLowerInput {
-            types,
             path: path.clone(),
-            hir: echo_hir::lower_file(&file, &HashSet::new()),
+            hir: echo_hir::lower_file(&file, &HashSet::new(), &types.resolution),
+            types,
             imports: HashMap::new(),
             exports: vec![],
         };

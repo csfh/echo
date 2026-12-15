@@ -8,7 +8,9 @@ mod check;
 mod const_eval;
 mod effect;
 mod infer;
+mod interpolation;
 mod model;
+pub use interpolation::{StrPart, decode_rich_parts, interpolation_names};
 mod types;
 mod unify;
 
@@ -17,7 +19,9 @@ pub use const_eval::{
 };
 pub use effect::{ReturnShape, effects_in_stmts};
 pub use infer::{TypeTable, infer_last_expr_type};
-pub use model::{BindFact, SemanticModel};
+pub use model::{
+    DefId, Definition, Lifetime, Region, RegionId, RegionKind, RegionType, Resolution, Transfer,
+};
 pub use types::Type;
 
 use std::collections::HashMap;
@@ -151,8 +155,8 @@ pub fn check_file_exports(
     modules: &[ImportedModule],
     structs: &StructTypes,
 ) -> (Diagnostics, TypeTable, ExportTypes) {
-    let mut diagnostics = check::analyze(file, modules);
-    let (inferred, types, exports) = infer::infer_file(file, modules, structs);
+    let (mut diagnostics, resolution) = check::analyze(file, modules);
+    let (inferred, types, exports) = infer::infer_file(file, modules, structs, resolution);
     for d in inferred.into_iter() {
         diagnostics.push(d);
     }
@@ -1468,6 +1472,94 @@ $ main = () {
         assert!(
             !c.iter().any(|x| x == "sem-match-incomplete"),
             "default-only match is an arm, got {c:?}"
+        );
+    }
+    fn checked_types(src: &str) -> TypeTable {
+        let mut map = SourceMap::new();
+        let id = map.add("regions.echo", src);
+        let file = parse(map.get(id).unwrap()).file.unwrap();
+        let (diagnostics, types) = check_file_typed(&file, &[]);
+        assert!(diagnostics.is_empty(), "{:?}", diagnostics.items());
+        types
+    }
+
+    #[test]
+    fn disjoint_regions_and_outer_write_have_distinct_destinations() {
+        let src = "~ out = [0]\n? 1 == 1 {\n    $ x = [1]\n    ~ out = x\n}\n? 2 == 2 {\n    $ x = 2\n}\n";
+        let types = checked_types(src);
+        let r = &types.resolution;
+        let mut xs: Vec<_> = r.definitions().filter(|d| d.name == "x").collect();
+        xs.sort_by_key(|d| d.id.0.start);
+        assert_eq!(xs.len(), 2);
+        assert_ne!(xs[0].id, xs[1].id);
+        assert!(!r.outlives(xs[0].region, xs[1].region));
+        assert_eq!(
+            types.region_type(xs[1].id.0).unwrap().lifetime,
+            Lifetime::Plain
+        );
+        let out = r.root_binding("out").unwrap();
+        let dest = r.definition(out).unwrap().region;
+        assert!(r.outlives(dest, xs[0].region));
+        let (&value, transfer) = r
+            .transfers
+            .iter()
+            .find(|(_, t)| t.place == Some(out) && t.from != dest)
+            .unwrap();
+        assert_eq!(r.id_at(value), Some(xs[0].id));
+        assert_eq!(
+            types.region_type(value).unwrap().lifetime,
+            Lifetime::Scope(xs[0].region)
+        );
+        assert_eq!(transfer.to, Lifetime::Scope(dest));
+    }
+
+    #[test]
+    fn borrowed_store_and_return_are_distinct_region_obligations() {
+        let types = checked_types("$ add = (xs) {\n    ~ xs[] = [42]\n    ^ xs\n}\n");
+        let r = &types.resolution;
+        let param = r.definitions().find(|d| d.parameter).unwrap();
+        let outer = r.definition(r.root_binding("add").unwrap()).unwrap();
+        assert!(r.contains(outer.region, param.region));
+        assert!(!r.outlives(outer.region, param.region));
+        assert_eq!(
+            types.region_type(param.id.0).unwrap().lifetime,
+            Lifetime::Borrowed(param.id)
+        );
+        assert!(
+            r.transfers
+                .values()
+                .any(|t| t.to == Lifetime::Borrowed(param.id))
+        );
+        assert!(r.transfers.values().any(|t| t.to == Lifetime::Caller));
+    }
+
+    #[test]
+    fn capture_is_a_borrow_in_a_distinct_task_activation() {
+        let types = checked_types("$ xs = [1]\n+ t = () [xs] {\n    ^ xs[0]\n}\n- n = t\n");
+        let r = &types.resolution;
+        let xs = r.root_binding("xs").unwrap();
+        let param = r.definitions().find(|d| d.captured == Some(xs)).unwrap();
+        assert_eq!(r.region(param.region).kind, RegionKind::Task);
+        assert_ne!(param.id, xs);
+        assert_eq!(r.source_binding(param.id.0), Some(xs));
+        assert_eq!(
+            types.region_type(param.id.0).unwrap().lifetime,
+            Lifetime::Borrowed(param.id)
+        );
+    }
+
+    #[test]
+    fn closed_activations_reject_implicit_access_to_outer_storage() {
+        for src in [
+            "~ x = 1\n$ f = () {\n    ~ x = 2\n}\n",
+            "$ x = 1\n$ f = () {\n    ^ \"{x}\"\n}\n",
+            "$ x = 1\n+ t = {\n    ^ x\n}\n- y = t\n",
+        ] {
+            assert_eq!(codes(src), ["sem-capture"], "{src}");
+        }
+        assert_eq!(
+            codes("# Q = { a: 1 }\n# B = Q.b\n"),
+            ["sem-const", "sem-no-field"]
         );
     }
 }

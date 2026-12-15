@@ -16,7 +16,11 @@ HIR is source-shaped IR with **import classification**, **method tables**, and
 
 ## Facts (current)
 
-- Entry: `lower_file(&File, &HashSet import_module_names) -> HirModule`.
+- Entry: `lower_file(&File, &HashSet import_module_names, &Resolution) -> HirModule`.
+- Direct calls use a `DefId` to select the body symbol. A parameter with the
+  same spelling as a function has a different ID and remains a value call.
+  Sibling locals lower to distinct slots within an activation. Source spans
+  retain the user spelling for editor navigation.
 - **Function values:**
   - Design: nameless closed values; binds name them like any other value.
   - `HirModule.bodies` = closed **code objects** (`HirBody.symbol` = linkage).
@@ -26,7 +30,7 @@ HIR is source-shaped IR with **import classification**, **method tables**, and
   - Function values carry ret shape (plain/result/option) for indirect calls.
   - Methods remain call-form only (not freestanding values).
 - Top-level executable stmts → `entry` (includes function-value binds as `FnRef`).
-- **Import names** (analysis fact) classify `ModuleCall` / `ModuleField` vs
+- **Resolved module definitions** classify `ModuleCall` / `ModuleField` vs
   `MethodCall` / `Field` — MIR must not re-decide import vs value.
 - **Methods:** `%`/`@` fn members → `__m_{struct}_{method}` body symbol +
   `HirModule.methods` (graph-wide union at MIR lower).

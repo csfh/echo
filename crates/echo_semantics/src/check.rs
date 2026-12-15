@@ -1,6 +1,6 @@
 //! File-local semantic analysis: binds, modules, Option/Result handling.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use echo_ast::{
     AssignTarget, BindLeader, BindStmt, Expr, File, LoopKind, MatchArmKind, Stmt, StructStmt,
@@ -11,10 +11,13 @@ use echo_source::Span;
 
 use crate::const_eval::{ConstValue, ShapeDefaults, eval_const_expr_with_shapes};
 use crate::effect::{ReturnShape, effects_in_stmts};
-use crate::{BindingKind, ImportedModule, ModuleExport};
+use crate::{
+    BindingKind, DefId, Definition, ImportedModule, ModuleExport, RegionId, RegionKind, Resolution,
+};
 
 #[derive(Debug, Clone)]
 struct Binding {
+    id: DefId,
     kind: BindingKind,
     exports: HashMap<String, BindingKind>,
     /// If this name is a function value, its return shape.
@@ -23,12 +26,14 @@ struct Binding {
     export_shapes: HashMap<String, ReturnShape>,
 }
 
-#[derive(Debug, Default)]
 struct Scope {
-    names: Vec<(String, Binding)>,
+    region: RegionId,
+    names: HashMap<String, Binding>,
 }
 
 struct Cx {
+    resolution: Resolution,
+    locals: HashSet<(RegionId, String)>,
     scopes: Vec<Scope>,
     diagnostics: Diagnostics,
     in_method: bool,
@@ -36,10 +41,6 @@ struct Cx {
     effect_depth: u32,
     loop_depth: u32,
     fn_depth: u32,
-    /// Index of the function’s parameter scope (`None` at top-level).
-    /// Captures only care about bindings **outside** this index, not block/loop
-    /// scopes nested inside the function.
-    fn_scope_base: Option<usize>,
     /// Evaluated `#` constants in declaration order (file-local).
     const_env: HashMap<String, ConstValue>,
     /// `% Shape` data-member defaults for `#` struct-lit fill.
@@ -49,15 +50,21 @@ struct Cx {
 }
 
 impl Cx {
-    fn new() -> Self {
+    fn new(span: Span) -> Self {
+        let mut resolution = Resolution::default();
+        let region = resolution.enter(None, RegionKind::Module, span);
         Self {
-            scopes: vec![Scope::default()],
+            resolution,
+            locals: HashSet::new(),
+            scopes: vec![Scope {
+                region,
+                names: HashMap::new(),
+            }],
             diagnostics: Diagnostics::new(),
             in_method: false,
             effect_depth: 0,
             loop_depth: 0,
             fn_depth: 0,
-            fn_scope_base: None,
             const_env: HashMap::new(),
             struct_defaults: HashMap::new(),
             current_struct: None,
@@ -69,36 +76,41 @@ impl Cx {
             .push(Diagnostic::error(message).with_span(span).with_code(code));
     }
 
-    fn push_scope(&mut self) {
-        self.scopes.push(Scope::default());
+    fn region(&self) -> RegionId {
+        self.scopes.last().expect("module scope").region
+    }
+
+    fn push_scope(&mut self, kind: RegionKind, span: Span) {
+        let region = self.resolution.enter(Some(self.region()), kind, span);
+        self.scopes.push(Scope {
+            region,
+            names: HashMap::new(),
+        });
     }
 
     fn pop_scope(&mut self) {
+        debug_assert!(self.scopes.len() > 1);
         self.scopes.pop();
-        if self.scopes.is_empty() {
-            self.scopes.push(Scope::default());
-        }
+    }
+
+    fn resolve(&mut self, n: &echo_ast::Ident) -> Option<DefId> {
+        let id = self.lookup(&n.name)?.id;
+        self.resolution.sites.insert(n.span, self.region());
+        self.resolution.record(n.span, id);
+        Some(id)
+    }
+
+    fn write(&mut self, target: &echo_ast::Ident, value: &Expr) {
+        let place = self.resolve(target);
+        self.resolution
+            .write(self.region(), value.span(), place, false);
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
-        self.lookup_depth(name).map(|(b, _)| b)
-    }
-
-    /// Binding and absolute scope index (0 = outermost module scope).
-    fn lookup_scope_index(&self, name: &str) -> Option<(&Binding, usize)> {
-        for (idx, scope) in self.scopes.iter().enumerate().rev() {
-            if let Some((_, b)) = scope.names.iter().rev().find(|(n, _)| n == name) {
-                return Some((b, idx));
-            }
-        }
-        None
-    }
-
-    fn lookup_depth(&self, name: &str) -> Option<(&Binding, usize)> {
-        // Kept for callers expecting depth-from-innermost.
-        let n = self.scopes.len();
-        self.lookup_scope_index(name)
-            .map(|(b, idx)| (b, n - 1 - idx))
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.names.get(name))
     }
 
     fn introduce(
@@ -161,14 +173,22 @@ impl Cx {
             );
             return;
         }
-        self.push_binding(name, kind, exports, export_shapes, return_shape);
+        self.push_binding(
+            name,
+            kind,
+            exports,
+            export_shapes,
+            return_shape,
+            span,
+            false,
+        );
     }
 
     /// Function / task parameters may reuse outer names (they hide outer bindings
     /// for the body). Only the current scope is checked for duplicates.
     fn introduce_param(&mut self, name: &str, span: Span) {
         if let Some(scope) = self.scopes.last() {
-            if scope.names.iter().any(|(n, _)| n == name) {
+            if scope.names.contains_key(name) {
                 self.error(
                     "sem-shadow",
                     format!("cannot reintroduce `{name}` (no shadowing)"),
@@ -183,6 +203,8 @@ impl Cx {
             HashMap::new(),
             HashMap::new(),
             None,
+            span,
+            true,
         );
     }
 
@@ -193,17 +215,38 @@ impl Cx {
         exports: HashMap<String, BindingKind>,
         export_shapes: HashMap<String, ReturnShape>,
         return_shape: Option<ReturnShape>,
+        span: Span,
+        parameter: bool,
     ) {
+        let id = DefId(span);
+        let captured =
+            if parameter && self.resolution.region(self.region()).kind == RegionKind::Task {
+                self.lookup(name).map(|b| b.id)
+            } else {
+                None
+            };
+        let frame = self.resolution.activation(self.region());
+        let disambiguate = !self.locals.insert((frame, name.to_owned()));
+        self.resolution.define(Definition {
+            disambiguate,
+            id,
+            name: name.into(),
+            binding: kind,
+            region: self.region(),
+            captured,
+            parameter,
+        });
         if let Some(scope) = self.scopes.last_mut() {
-            scope.names.push((
+            scope.names.insert(
                 name.to_string(),
                 Binding {
+                    id,
                     kind,
                     exports,
                     return_shape,
                     export_shapes,
                 },
-            ));
+            );
         }
     }
 
@@ -221,10 +264,10 @@ impl Cx {
 
         // Function value: introduce the binding before the body so self-calls
         // see a bound name (same “bind before use” rule as any other value).
-        if let Some(Expr::Fn { params, body, .. }) = &b.init {
+        if let Some(Expr::Fn { params, body, span }) = &b.init {
             let ret_shape = Some(effects_in_stmts(body).shape());
             self.finish_bind_introduce(b, ret_shape);
-            let _ = self.check_fn(params, body, false);
+            let _ = self.check_fn(params, body, false, *span);
             return;
         }
 
@@ -243,9 +286,16 @@ impl Cx {
                 // Const `#`: only literals + ops on other `#` (docs/syntax.md).
                 match eval_const_expr_with_shapes(init, &self.const_env, &self.struct_defaults) {
                     Ok(v) => {
+                        self.expr(init, UseContext::Value);
                         self.const_env.insert(b.name.name.clone(), v);
                     }
                     Err(err) => {
+                        // Constant evaluation owns rejection of the initializer.
+                        // Still resolve its names for inference and navigation, without
+                        // diagnosing the same invalid tree as a runtime expression.
+                        let diagnostics = std::mem::take(&mut self.diagnostics);
+                        self.expr(init, UseContext::Value);
+                        self.diagnostics = diagnostics;
                         self.error("sem-const", err.message, b.span);
                     }
                 }
@@ -273,7 +323,7 @@ impl Cx {
         match b.leader {
             BindLeader::Tilde => match self.lookup(&b.name.name).map(|b| b.kind) {
                 None => self.introduce(&b.name.name, BindingKind::Mutable, ret_shape, b.name.span),
-                Some(BindingKind::Mutable) => {}
+                Some(BindingKind::Mutable) => self.check_capture(&b.name, true),
                 Some(
                     BindingKind::Immutable
                     | BindingKind::Const
@@ -301,12 +351,11 @@ impl Cx {
         params: &[echo_ast::Ident],
         body: &[Stmt],
         as_method: bool,
+        span: Span,
     ) -> ReturnShape {
         let shape = effects_in_stmts(body).shape();
-        self.push_scope();
+        self.push_scope(RegionKind::Function, span);
         self.fn_depth += 1;
-        let prev_base = self.fn_scope_base;
-        self.fn_scope_base = Some(self.scopes.len() - 1);
         let prev = self.in_method;
         self.in_method = as_method;
         for p in params {
@@ -316,7 +365,6 @@ impl Cx {
             stmt_(self, st);
         }
         self.in_method = prev;
-        self.fn_scope_base = prev_base;
         self.fn_depth -= 1;
         self.pop_scope();
         shape
@@ -344,6 +392,7 @@ impl Cx {
     }
 
     fn expr(&mut self, expr: &Expr, ctx: UseContext) {
+        self.resolution.sites.insert(expr.span(), self.region());
         // Unhandled Option/Result: only allowed as match scrutinee, or inside
         // an `&` effect block (auto-unwrap / short-circuit).
         if ctx == UseContext::Value && self.effect_depth == 0 {
@@ -370,12 +419,23 @@ impl Cx {
 
         match expr {
             Expr::Name(n) => self.check_name_use(n),
-            Expr::Number { .. }
-            | Expr::Duration { .. }
-            | Expr::String { .. }
-            | Expr::Bytes { .. }
-            | Expr::Locator { .. }
-            | Expr::Bool { .. } => {}
+            Expr::Number { .. } | Expr::Duration { .. } | Expr::Bool { .. } => {}
+            Expr::String { kind, text, span }
+            | Expr::Bytes { kind, text, span }
+            | Expr::Locator { kind, text, span } => {
+                if *kind == echo_ast::StringKind::Rich {
+                    for n in crate::interpolation_names(text, *span) {
+                        if let Some(id) = self.resolve(&n) {
+                            self.check_capture(&n, false);
+                            self.resolution
+                                .interpolations
+                                .entry(*span)
+                                .or_default()
+                                .insert(n.name, id);
+                        }
+                    }
+                }
+            }
             Expr::Receiver { span } => {
                 if !self.in_method {
                     self.error(
@@ -427,14 +487,17 @@ impl Cx {
                 self.expr(end, UseContext::Value);
             }
             Expr::Call { callee, args, .. } => {
-                // Callee itself is not a "value use" of return shape; the call is.
-                self.expr_callee(callee);
+                self.expr(callee, UseContext::Value);
                 for a in args {
                     self.expr(a, UseContext::Value);
                 }
             }
             Expr::Field { base, field, span } => {
+                self.resolution
+                    .members
+                    .push((field.span, base.span(), field.name.clone()));
                 if let Expr::Name(mod_name) = base.as_ref() {
+                    self.resolve(mod_name);
                     if let Some(b) = self.lookup(&mod_name.name) {
                         if b.kind == BindingKind::Module {
                             if !b.exports.contains_key(&field.name) {
@@ -469,12 +532,15 @@ impl Cx {
             }
             Expr::StructLit { path, fields, span } => {
                 self.check_struct_path(path, *span);
-                for (_, e) in fields {
+                for (field, e) in fields {
+                    self.resolution
+                        .members
+                        .push((field.span, *span, field.name.clone()));
                     self.expr(e, UseContext::Value);
                 }
             }
-            Expr::Fn { params, body, .. } => {
-                let _ = self.check_fn(params, body, false);
+            Expr::Fn { params, body, span } => {
+                let _ = self.check_fn(params, body, false, *span);
             }
             Expr::Group { expr, .. } => self.expr(expr, ctx),
         }
@@ -488,62 +554,42 @@ impl Cx {
     /// Call sites must use this path too: historically only value uses checked
     /// capture, so `f(x)` on an outer param SEGV'd instead of diagnosing.
     fn check_name_use(&mut self, n: &echo_ast::Ident) {
-        if self.lookup(&n.name).is_none() {
+        if self.resolve(n).is_none() {
             self.error("sem-unbound", format!("unbound name `{}`", n.name), n.span);
             return;
         }
-        let Some(base) = self.fn_scope_base else {
-            return;
-        };
-        // Nested block/loop scopes inside the function are not "outer".
-        if let Some((b, idx)) = self.lookup_scope_index(&n.name) {
-            if idx < base
-                && matches!(b.kind, BindingKind::Mutable | BindingKind::Immutable)
-                && b.return_shape.is_none()
-            {
-                self.error(
-                    "sem-capture",
-                    format!(
-                        "functions are closed: cannot use outer binding `{}` (pass it as a parameter, or put state on a struct and use a method)",
-                        n.name
-                    ),
-                    n.span,
-                );
-            }
-        }
+        self.check_capture(n, false);
     }
 
-    fn expr_callee(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Name(n) => self.check_name_use(n),
-            Expr::Field { base, field, span } => {
-                if let Expr::Name(mod_name) = base.as_ref() {
-                    if let Some(b) = self.lookup(&mod_name.name) {
-                        if b.kind == BindingKind::Module {
-                            if !b.exports.contains_key(&field.name) {
-                                self.error(
-                                    "sem-module-export",
-                                    format!(
-                                        "`{}` is not exported by module `{}`",
-                                        field.name, mod_name.name
-                                    ),
-                                    *span,
-                                );
-                            }
-                            return;
-                        }
-                    }
-                }
-                self.expr(base, UseContext::Value);
-            }
-            other => self.expr(other, UseContext::Value),
+    fn check_capture(&mut self, n: &echo_ast::Ident, write: bool) {
+        let Some(b) = self.lookup(&n.name) else {
+            return;
+        };
+        let Some(def) = self.resolution.definition(b.id) else {
+            return;
+        };
+        let activation = self.resolution.activation(self.region());
+        if matches!(
+            self.resolution.region(activation).kind,
+            RegionKind::Function | RegionKind::Task
+        ) && !self.resolution.contains(activation, def.region)
+            && matches!(b.kind, BindingKind::Mutable | BindingKind::Immutable)
+            && (write || b.return_shape.is_none())
+        {
+            self.error(
+                "sem-capture",
+                format!("cannot capture outer binding `{}` in a closed body", n.name),
+                n.span,
+            );
         }
     }
 
     fn check_struct_path(&mut self, path: &[echo_ast::Ident], span: Span) {
         match path {
             [] => {}
-            [_] => {}
+            [n] => {
+                self.resolve(n);
+            }
             [module, ty, rest @ ..] => {
                 if !rest.is_empty() {
                     self.error(
@@ -553,6 +599,10 @@ impl Cx {
                     );
                     return;
                 }
+                self.resolve(module);
+                self.resolution
+                    .members
+                    .push((ty.span, module.span, ty.name.clone()));
                 if let Some(b) = self.lookup(&module.name) {
                     if b.kind == BindingKind::Module {
                         match b.exports.get(&ty.name) {
@@ -593,24 +643,37 @@ enum UseContext {
     Scrutinee,
 }
 
-pub(crate) fn analyze(file: &File, modules: &[ImportedModule]) -> Diagnostics {
-    let mut cx = Cx::new();
+pub(crate) fn analyze(file: &File, modules: &[ImportedModule]) -> (Diagnostics, Resolution) {
+    let mut cx = Cx::new(file.span);
     for m in modules {
         cx.introduce_module(m);
     }
     for stmt in &file.stmts {
         stmt_(&mut cx, stmt);
     }
-    cx.diagnostics
+    // Export lists may precede declarations.
+    for stmt in &file.stmts {
+        if let Stmt::Export(e) = stmt {
+            for n in &e.names {
+                cx.resolve(n);
+            }
+        }
+    }
+    (cx.diagnostics, cx.resolution)
 }
 
 fn stmt_(cx: &mut Cx, stmt: &Stmt) {
     match stmt {
-        Stmt::Bind(b) => cx.bind_stmt(b),
+        Stmt::Bind(b) => {
+            cx.bind_stmt(b);
+            if let Some(init) = &b.init {
+                cx.write(&b.name, init);
+            }
+        }
         Stmt::Assign(a) => {
             match &a.target {
                 AssignTarget::Name(n) => match cx.lookup(&n.name).map(|b| b.kind) {
-                    Some(BindingKind::Mutable) => {}
+                    Some(BindingKind::Mutable) => cx.check_capture(n, true),
                     Some(
                         BindingKind::Immutable
                         | BindingKind::Const
@@ -627,7 +690,10 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                         cx.error("sem-unbound", format!("unbound name `{}`", n.name), n.span);
                     }
                 },
-                AssignTarget::Field { base, .. } => {
+                AssignTarget::Field { base, field } => {
+                    cx.resolution
+                        .members
+                        .push((field.span, base.span(), field.name.clone()));
                     cx.expr(base, UseContext::Value);
                 }
                 AssignTarget::Index { base, index } => {
@@ -638,18 +704,33 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                 }
             }
             cx.expr(&a.value, UseContext::Value);
+            match &a.target {
+                AssignTarget::Name(n) => cx.write(n, &a.value),
+                AssignTarget::Field { base, .. } | AssignTarget::Index { base, .. } => {
+                    let mut root = base;
+                    while let Expr::Field { base, .. }
+                    | Expr::Index { base, .. }
+                    | Expr::Group { expr: base, .. } = root
+                    {
+                        root = base;
+                    }
+                    let place = cx.resolution.id_at(root.span());
+                    cx.resolution
+                        .write(cx.region(), a.value.span(), place, true);
+                }
+            }
         }
         Stmt::Struct(s) => struct_body(cx, s, true),
         Stmt::StructExt(s) => struct_body(cx, s, false),
         Stmt::If(s) => {
             cx.expr(&s.cond, UseContext::Value);
-            block(cx, &s.body);
+            block(cx, &s.body, RegionKind::Block, s.span);
         }
         Stmt::ElseIf(s) => {
             cx.expr(&s.cond, UseContext::Value);
-            block(cx, &s.body);
+            block(cx, &s.body, RegionKind::Block, s.span);
         }
-        Stmt::Else(s) => block(cx, &s.body),
+        Stmt::Else(s) => block(cx, &s.body, RegionKind::Block, s.span),
         Stmt::ErrorReturn(s) => {
             // `!` is Result-err return from a function (`docs/semantics.md`).
             // Top-level `^` is process status; top-level `!` is not.
@@ -661,11 +742,13 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                 );
             }
             cx.expr(&s.value, UseContext::Value);
+            cx.resolution.returning(cx.region(), s.value.span());
         }
         Stmt::Return(s) => {
             // Top-level is the program body — `^` returns process status, not "outside function".
             if let Some(v) = &s.value {
                 cx.expr(v, UseContext::Value);
+                cx.resolution.returning(cx.region(), v.span());
             }
         }
         Stmt::Loop(s) => {
@@ -674,7 +757,7 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                 LoopKind::While(e) => cx.expr(e, UseContext::Value),
                 LoopKind::For { item, iter } => {
                     cx.expr(iter, UseContext::Value);
-                    cx.push_scope();
+                    cx.push_scope(RegionKind::Loop, s.span);
                     cx.introduce(&item.name, BindingKind::Immutable, None, item.span);
                     cx.loop_depth += 1;
                     for st in &s.body {
@@ -686,7 +769,7 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                 }
             }
             cx.loop_depth += 1;
-            block(cx, &s.body);
+            block(cx, &s.body, RegionKind::Loop, s.span);
             cx.loop_depth -= 1;
         }
         Stmt::Break { span } => {
@@ -704,13 +787,15 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
             cx.expr(&s.scrutinee, UseContext::Scrutinee);
             validate_match_arms(cx, shape, &s.arms, s.span);
             for arm in &s.arms {
-                cx.push_scope();
+                cx.push_scope(RegionKind::Arm, arm.span);
                 match &arm.kind {
                     MatchArmKind::BindOk { name } | MatchArmKind::BindErr { name } => {
                         cx.introduce(&name.name, BindingKind::Immutable, None, name.span);
                     }
                     MatchArmKind::Type { name } => match cx.lookup(&name.name).map(|b| b.kind) {
-                        Some(BindingKind::Struct) => {}
+                        Some(BindingKind::Struct) => {
+                            cx.resolve(name);
+                        }
                         Some(_) => {
                             cx.error(
                                 "sem-match-type",
@@ -739,13 +824,18 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                 cx.pop_scope();
             }
         }
-        Stmt::Import(_) | Stmt::Export(_) => {}
+        Stmt::Import(i) => {
+            if let Some(echo_ast::ImportPathSeg::Name(n)) = i.path.last() {
+                cx.resolve(n);
+            }
+        }
+        Stmt::Export(_) => {}
         Stmt::TaskSpawn(s) => {
             match &s.body {
                 echo_ast::TaskBody::Block(body) => {
                     // Task `{ }` bodies are closed activations — `!` is legal.
                     cx.fn_depth += 1;
-                    block(cx, body);
+                    block(cx, body, RegionKind::Task, s.span);
                     cx.fn_depth -= 1;
                 }
                 echo_ast::TaskBody::Call(e) => {
@@ -804,6 +894,7 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                         );
                     }
                     for c in captures {
+                        cx.check_capture(c, false);
                         if cx.lookup(&c.name).is_none() {
                             cx.error(
                                 "sem-task-capture",
@@ -815,15 +906,14 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
                             );
                         }
                     }
-                    cx.push_scope();
+                    cx.push_scope(RegionKind::Task, s.span);
                     cx.fn_depth += 1;
-                    let prev_base = cx.fn_scope_base;
-                    cx.fn_scope_base = Some(cx.scopes.len() - 1);
                     for c in captures.iter().take(8) {
                         cx.introduce_param(&c.name, c.span);
                     }
-                    block(cx, body);
-                    cx.fn_scope_base = prev_base;
+                    for st in body {
+                        stmt_(cx, st);
+                    }
                     cx.fn_depth -= 1;
                     cx.pop_scope();
                 }
@@ -835,7 +925,7 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
         Stmt::TaskJoin(s) => match &s.kind {
             echo_ast::TaskJoinKind::Block { bind, body } => {
                 cx.fn_depth += 1;
-                block(cx, body);
+                block(cx, body, RegionKind::Join, s.span);
                 cx.fn_depth -= 1;
                 if let Some(name) = bind {
                     cx.introduce(&name.name, BindingKind::Immutable, None, name.span);
@@ -851,11 +941,9 @@ fn stmt_(cx: &mut Cx, stmt: &Stmt) {
         Stmt::EffectBlock(s) => {
             // Body is checked in a nested scope; auto-unwrap suppresses
             // unhandled-result/option. Bind is introduced after the block.
-            cx.push_scope();
             cx.effect_depth += 1;
-            block(cx, &s.body);
+            block(cx, &s.body, RegionKind::Effect, s.span);
             cx.effect_depth -= 1;
-            cx.pop_scope();
             if let Some(name) = &s.bind {
                 cx.introduce(&name.name, BindingKind::Immutable, None, name.span);
             }
@@ -965,15 +1053,19 @@ fn validate_match_arms(
 fn struct_body(cx: &mut Cx, s: &StructStmt, redeclare_name: bool) {
     if redeclare_name {
         cx.introduce(&s.name.name, BindingKind::Struct, None, s.name.span);
+    } else {
+        cx.resolution
+            .extensions
+            .push((s.name.span, s.name.name.clone()));
     }
 
     let prev = cx.current_struct.replace(s.name.name.clone());
-    cx.push_scope();
+    cx.push_scope(RegionKind::Struct, s.span);
     for m in &s.members {
         match m {
             Stmt::Bind(b) => {
-                if let Some(Expr::Fn { params, body, .. }) = &b.init {
-                    let shape = cx.check_fn(params, body, true);
+                if let Some(Expr::Fn { params, body, span }) = &b.init {
+                    let shape = cx.check_fn(params, body, true, *span);
                     member_bind_name(cx, b, Some(shape));
                 } else {
                     cx.bind_stmt(b);
@@ -1005,8 +1097,8 @@ fn member_bind_name(cx: &mut Cx, b: &BindStmt, return_shape: Option<ReturnShape>
     cx.introduce(&b.name.name, kind, return_shape, b.name.span);
 }
 
-fn block(cx: &mut Cx, body: &[Stmt]) {
-    cx.push_scope();
+fn block(cx: &mut Cx, body: &[Stmt], kind: RegionKind, span: Span) {
+    cx.push_scope(kind, span);
     for st in body {
         stmt_(cx, st);
     }

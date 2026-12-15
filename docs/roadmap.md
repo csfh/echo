@@ -308,7 +308,11 @@ payloads, `&` call-through unwrap, `#` function values, reject-path e26
 belt, and dispose of task/TCP/UDP/FS-file handles. Name-keyed demote stays
 **off**.
 
-Follow-on (not locked-language rows): SOTA G9. Locator classification is locked
+G9 update (2026-12-14). The checker now supplies definition IDs and lexical
+region types to inference, lowering and editor navigation. Dynamic aliases
+remain runtime-checked. See [G9](sota-gaps.md) for the remaining boundary.
+
+Locator classification is locked
 (path vs URI: `scheme://` / leading `/` / else relative; no normalize).
 
 Core surface through run is largely green; prefer full verticals over new
@@ -417,7 +421,7 @@ current; fill Impl as work lands.
 | REPL | ✓ | — | ✓ | — | ✓ | `xo repl` — rustyline + session + JIT |
 | Task cancel | **out** (v0) | | | | — | no cancel API |
 
-**Suite snapshot (2026-08-13):** `e26` **285** passed · **303** `.echo` · **172** `.run` · **63** `.check`.
+Run `scripts/gate echo26` for the current executable contract.
 
 ---
 

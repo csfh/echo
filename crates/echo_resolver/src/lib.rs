@@ -30,7 +30,7 @@ use echo_cache::ArtifactStore;
 use echo_diagnostics::{Diagnostic, Diagnostics};
 use echo_index::{ExportKind, PathSeg};
 use echo_semantics::{
-    BindingKind, ExportTypes, ImportedModule, ModuleExport, ReturnShape, StructTypes, Type,
+    BindingKind, DefId, ExportTypes, ImportedModule, ModuleExport, ReturnShape, StructTypes, Type,
     TypeTable, check_file_exports, effects_in_stmts,
 };
 
@@ -200,6 +200,46 @@ fn run_semantic_checks(
             diagnostics.push(d);
         }
         tables.insert(unit.path.clone(), types);
+    }
+    // Link qualified names through the exact import edge, including exports
+    // supplied by a sibling file of a folder module. Structs are graph-wide.
+    let mut members = HashMap::new();
+    let mut primary = HashMap::new();
+    let mut exports = HashMap::new();
+    for unit in &graph.modules {
+        let Some(table) = tables.get(&unit.path) else {
+            continue;
+        };
+        let names = exports
+            .entry(&unit.module_root)
+            .or_insert_with(HashMap::new);
+        for exp in &unit.facts.exports {
+            if let Some(id) = table.resolution.root_binding(&exp.name) {
+                names.insert(exp.name.clone(), id);
+            }
+        }
+        for st in &unit.facts.structs {
+            if st.is_primary {
+                if let Some(id) = table.resolution.root_binding(&st.name) {
+                    primary.insert(st.name.clone(), id);
+                }
+            }
+            let fields = members.entry(st.name.clone()).or_insert_with(HashMap::new);
+            for field in &st.members {
+                fields.insert(field.name.clone(), DefId(field.span));
+            }
+        }
+    }
+    for unit in &graph.modules {
+        let Some(table) = tables.get_mut(&unit.path) else {
+            continue;
+        };
+        let modules = unit
+            .import_targets
+            .iter()
+            .filter_map(|(imp, root)| Some((DefId(imp.span), exports.get(root)?)))
+            .collect();
+        table.link_members(&modules, &members, &primary);
     }
     tables
 }
@@ -442,5 +482,59 @@ mod cache_tests {
             checked.diagnostics.items()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn same_spelled_exports_link_to_their_own_declarations() {
+        let dir = tempfile_dir();
+        for name in ["one", "two"] {
+            fs::write(
+                dir.join(format!("{name}.echo")),
+                "$ f = () {\n    ^ 1\n}\n\\ f\n",
+            )
+            .unwrap();
+        }
+        let entry = dir.join("main.echo");
+        fs::write(&entry, "/ ./one\n/ ./two\n^ one.f() + two.f()\n").unwrap();
+        let checked = check_entry(&entry);
+        assert!(
+            checked.diagnostics.is_empty(),
+            "{:?}",
+            checked.diagnostics.items()
+        );
+        let one = checked.types[&dir.join("one.echo")]
+            .resolution
+            .root_binding("f")
+            .unwrap();
+        let two = checked.types[&dir.join("two.echo")]
+            .resolution
+            .root_binding("f")
+            .unwrap();
+        assert_ne!(one, two);
+        let file = checked
+            .graph
+            .modules
+            .iter()
+            .find(|u| u.path == entry)
+            .unwrap()
+            .parsed
+            .file
+            .as_ref()
+            .unwrap();
+        let echo_ast::Stmt::Return(ret) = file.stmts.last().unwrap() else {
+            panic!()
+        };
+        let Some(Expr::Binary { left, right, .. }) = &ret.value else {
+            panic!()
+        };
+        for (e, id) in [(left, one), (right, two)] {
+            let Expr::Call { callee, .. } = e.as_ref() else {
+                panic!()
+            };
+            let Expr::Field { field, .. } = callee.as_ref() else {
+                panic!()
+            };
+            assert_eq!(checked.types[&entry].resolution.id_at(field.span), Some(id));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

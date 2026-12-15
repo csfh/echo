@@ -33,12 +33,12 @@ ResolvedGraph (multi-file)      echo_resolver
   ModuleUnit { parsed, facts, import_targets }
         │
         ▼
-Diagnostics (check)             echo_semantics::check_file_with_modules
+Diagnostics + TypeTable         echo_semantics::check_file_exports
   + infer                       (scopes, binds, receivers, modules list)
         │
         ▼
 AnalysisProduct                 echo_pipeline::analyze
-  AnalyzedModule { file, hir, imports, exports, semantic, … }
+  AnalyzedModule { file, hir, imports, exports, types, … }
   is_ok() ⇔ no error diagnostics
         │
         │  only if is_ok()
@@ -71,9 +71,9 @@ LLVM IR string                  echo_codegen::emit_llvm (SSA CFG: blocks + φ)
 | Parse | `parse` / `parse_with_cache` → `Parsed` |
 | Index | `extract(&File) → ModuleFacts` |
 | Graph | `resolve_entry*`, `ResolvedGraph`, `ModuleUnit` |
-| Check | `check_file_with_modules` → `Diagnostics` |
+| Check | `check_file_exports` → diagnostics, types and exports |
 | Analysis product | `echo_pipeline::analyze` → `AnalysisProduct` |
-| HIR | `HirModule`, `lower_file(file, import_names)` |
+| HIR | `HirModule`, `lower_file(file, import_names, resolution)` |
 | MIR | `ModuleLowerInput` from `AnalyzedModule`, `lower_program` |
 | Codegen | `emit_llvm`, `link_aot`, `run_jit_ir` |
 
@@ -93,7 +93,7 @@ Each item: **gap** → **SOTA requirement** → **status**.
 | G6 | Docs diagram contradicted live call graph | Docs match reality | **Closed** — this file + architecture/pipeline updates |
 | G7 | No line/column map in `echo_source` | Line maps for IDE-quality diags | **Closed** — `LineMap` on `SourceFile`; `xo` emits `path:line:col`; LSP still uses UTF-16 `byte_to_position` |
 | G8 | MIR is structured (If/Loop), not BB/SSA | CFG/SSA + repr handoff for **hyper-optimizable LLVM IR** | **Closed** — CFG → SSA → repr → simplify → escape → simplify → LLVM; generic mid-end is LLVM ([`mir.md`](mir.md)) |
-| G9 | Full DefId / region type system | Industrial type IR | **Partial** — one checker `TypeTable` (span → `Type`) per module on `AnalyzedModule`; no DefIds or region types |
+| G9 | Full DefId / region type system | Industrial type IR | **Implemented for lexical ownership** — definition-based inference, region-qualified types, outlives checks, transfer obligations and MIR frame mapping. Dynamic aliasing still uses the runtime barrier. Static interprocedural alias summaries remain open. |
 | G10 | Full IDE (hover, complete, goto) | Rich LSP | **Closed** — `echo_lsp` full depth on shared pipeline (see [`lsp.md`](lsp.md)) |
 | G11 | No LLVM mid-end / `-O` model | Same `OptLevel` → `default<On>` for JIT+AOT; verify gates | **Closed** — shared `OptLevel`; O0 skips passes; Oz is size pipeline; IR/AOT cache keys safe; `xo ir|run|build` |
 
@@ -104,7 +104,7 @@ Each item: **gap** → **SOTA requirement** → **status**.
 ```text
 Source → Lex → Parse/AST → Index → Graph resolve
        → Semantics (validate + facts)
-       → AnalysisProduct { AST + HIR + TypeTable + bind names + imports/exports/methods + diags + spans }
+       → AnalysisProduct { AST + HIR + TypeTable + resolution + imports/exports/methods + diags + spans }
        → MIR structured body → CFG → SSA → repr → simplify → escape → simplify
        → Codegen → LLVM `default<On>` (O0 = no mid-end) → AOT | JIT
 ```
@@ -121,7 +121,7 @@ LICM, IV, DCE, and general mid-end opts at `-O1`…`-O3`/`-Oz`.
 
 - Completing remaining Echo language surface  
 - More MIR textbook passes without an Echo/ABI barrier proof  
-- Full DefId / region type system (**G9 remainder**)  
+- Static alias summaries for indirect calls and dynamic containers
 - ~~Full LSP feature set (**G10**)~~ closed  
 
 - PHP compatibility  
@@ -136,12 +136,12 @@ LICM, IV, DCE, and general mid-end opts at `-O1`…`-O3`/`-Oz`.
 |-----|-----|
 | G1, G4, G5 | `crates/echo_pipeline` — `analyze`, `lower_to_mir`, `compile_to_llvm` |
 | Overlay IR cache isolation | `compile_to_llvm` **skips** IR get/put when `overlays` non-empty |
-| G2 | `lower_file(file, import_module_names)` classifies ModuleCall/Field; methods on HIR; MIR method resolve from the checker's `TypeTable` |
+| G2 | `lower_file(file, import_names, resolution)` classifies ModuleCall/Field; methods on HIR; MIR method resolve from the checker's `TypeTable` |
 | G3 | `HirExpr` / `HirStmt` carry `span: Span`; product keeps `File` |
 | G6 | `docs/sota-gaps.md`, `architecture.md`, `pipeline.md` |
 | G7 | `echo_source::LineMap`; `xo` `emit_diags` line:col; MIR diags `.with_span` |
 | G8 | `structured_to_cfg` + `construct_ssa` + CFG codegen; ForIn → prims; MatchTagged + `MatchPayload` |
-| G9 | `echo_semantics::TypeTable` on `AnalyzedModule` |
+| G9 | `TypeTable::region_type`, `Resolution`, graph member links, HIR slots and MIR place owners. See [semantics](semantics.md#definition-identity-and-lifetime) and [memory](memory.md#static-regions-and-dynamic-ownership). |
 | G10 | `echo_lsp` features over `analyze` / index / `format_source` |
 
 ---

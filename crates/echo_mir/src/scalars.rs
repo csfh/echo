@@ -2,8 +2,8 @@
 //! checker's [`TypeTable`].
 //!
 //! Such values are plain machine words, never heap handles, so the lifetime
-//! pass gives them no scope operations at all. Echo has no shadowing, so a name
-//! is one variable per body. A name counts as scalar only when every value bound
+//! pass gives them no scope operations at all. HIR gives sibling definitions
+//! distinct slots. A slot counts as scalar only when every value bound
 //! to it and every use of it is typed scalar; missing or open types mean "maybe
 //! a handle", which keeps the old conservative ownership ops.
 //!
@@ -14,13 +14,15 @@
 use std::collections::{HashMap, HashSet};
 
 use echo_hir::{HirExpr, HirExprKind, HirLoopKind, HirMatchArm, HirStmt};
-use echo_semantics::{Type, TypeTable};
+use echo_semantics::{DefId, Lifetime, RegionId, Type, TypeTable};
 
 use crate::MirRepr;
 
 /// Checker facts for one body, consumed by lowering and [`crate::inject_lifetime`].
 #[derive(Debug, Clone, Default)]
 pub struct BodyTypes {
+    /// HIR slot → checked destination, even for a write from a nested scope.
+    pub(crate) places: HashMap<String, Place>,
     scalar_names: HashSet<String>,
     /// Every valued `^` returns a scalar.
     scalar_return: bool,
@@ -30,6 +32,12 @@ pub struct BodyTypes {
     name_types: HashMap<String, Type>,
     /// Every name the body binds or uses.
     seen: HashSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    Local(RegionId, DefId),
+    Borrowed(DefId),
 }
 
 impl BodyTypes {
@@ -70,10 +78,12 @@ impl BodyTypes {
         let mut w = Walk {
             types,
             names: HashMap::new(),
+            places: HashMap::new(),
             returns: Evidence::default(),
         };
         w.stmts(body);
         Self {
+            places: w.places,
             scalar_names: w
                 .names
                 .iter()
@@ -94,23 +104,6 @@ impl BodyTypes {
             scalar_return: w.returns.is_scalar(),
         }
     }
-}
-
-/// Is `t` a value that is never a heap handle?
-fn is_scalar_type(t: &Type) -> bool {
-    matches!(
-        t,
-        Type::Int
-            | Type::Int8
-            | Type::Int16
-            | Type::Int32
-            | Type::UInt8
-            | Type::UInt16
-            | Type::UInt32
-            | Type::UInt64
-            | Type::Bool
-            | Type::Duration
-    )
 }
 
 fn float_repr_of(t: &Type) -> Option<MirRepr> {
@@ -135,7 +128,7 @@ struct Evidence {
 
 impl Evidence {
     fn add(&mut self, ty: Option<&Type>) {
-        let scalar = ty.is_some_and(is_scalar_type);
+        let scalar = ty.is_some_and(Type::is_plain_word);
         let float = ty.and_then(float_repr_of);
         if self.seen {
             self.all_scalar &= scalar;
@@ -165,12 +158,32 @@ impl Evidence {
 struct Walk<'a> {
     types: &'a TypeTable,
     names: HashMap<String, Evidence>,
+    places: HashMap<String, Place>,
     returns: Evidence,
 }
 
 impl Walk<'_> {
     fn type_at(&self, e: &HirExpr) -> Option<Type> {
         self.types.of(e.span).cloned()
+    }
+
+    fn note_place(&mut self, name: &str, id: DefId, lifetime: Lifetime) {
+        let place = match lifetime {
+            Lifetime::Scope(region) => Place::Local(region, id),
+            Lifetime::Borrowed(id) => Place::Borrowed(id),
+            _ => return,
+        };
+        self.places.insert(name.to_owned(), place);
+    }
+
+    fn write(&mut self, name: &str, value: &HirExpr) {
+        if let Some(t) = self.types.resolution.transfer(value.span) {
+            if let Some(id) = t.place {
+                self.note_place(name, id, t.to);
+            }
+        }
+        self.note(name, self.type_at(value));
+        self.expr(value);
     }
 
     fn note(&mut self, name: &str, ty: Option<Type>) {
@@ -192,15 +205,11 @@ impl Walk<'_> {
         match s {
             HirStmt::Bind { name, init, .. } => {
                 if let Some(e) = init {
-                    let ty = self.type_at(e);
-                    self.note(name, ty);
-                    self.expr(e);
+                    self.write(name, e);
                 }
             }
             HirStmt::Assign { name, value, .. } => {
-                let ty = self.type_at(value);
-                self.note(name, ty);
-                self.expr(value);
+                self.write(name, value);
             }
             HirStmt::FieldAssign { base, value, .. } => {
                 self.expr(base);
@@ -325,8 +334,13 @@ impl Walk<'_> {
     fn expr(&mut self, e: &HirExpr) {
         match &e.kind {
             HirExprKind::Name(n) => {
-                let ty = self.type_at(e);
-                self.note(n, ty);
+                if let (Some(id), Some(qualified)) = (
+                    self.types.resolution.id_at(e.span),
+                    self.types.region_type(e.span),
+                ) {
+                    self.note_place(n, id, qualified.lifetime);
+                }
+                self.note(n, self.type_at(e));
             }
             HirExprKind::Unary { expr, .. }
             | HirExprKind::WidthCast { expr, .. }
@@ -397,7 +411,7 @@ mod tests {
         let id = map.add("t.echo", src);
         let file = parse(map.get(id).unwrap()).file.expect("ast");
         let (_, types) = echo_semantics::check_file_typed(&file, &[]);
-        let hir = echo_hir::lower_file(&file, &HashSet::new());
+        let hir = echo_hir::lower_file(&file, &HashSet::new(), &types.resolution);
         let body = hir.bodies.last().expect("a body");
         BodyTypes::of_body(&body.body, &types)
     }
@@ -468,6 +482,7 @@ mod tests {
     fn int_loop_gets_no_scope_ops() {
         use crate::{MirExpr, MirStmt, inject_lifetime};
         let types = BodyTypes {
+            places: HashMap::new(),
             scalar_names: ["i", "n"].map(String::from).into(),
             scalar_return: true,
             float_names: HashMap::new(),
@@ -507,5 +522,22 @@ mod tests {
         // Without facts the same body keeps the conservative ops.
         let out = format!("{:?}", inject_lifetime(body, &BodyTypes::default()));
         assert!(out.contains("Scope"), "unknown names must keep ops: {out}");
+    }
+    #[test]
+    fn sibling_slots_keep_independent_types_and_return_destination() {
+        let f = facts(
+            "$ f = (n) {\n    ~ out = [0]\n    ? n == 0 {\n        $ x = 1\n        ~ out = [x]\n    }\n    ? n == 1 {\n        $ x = [2]\n        ~ out = x\n    }\n    ^ out\n}\n",
+        );
+        assert!(f.is_scalar("x"));
+        let sibling = f.seen.iter().find(|name| name.starts_with("x.")).unwrap();
+        assert!(!f.is_scalar(sibling));
+        let Place::Local(outer, _) = f.places["out"] else {
+            panic!("missing outer region")
+        };
+        let Place::Local(inner, _) = f.places[sibling] else {
+            panic!("missing local region")
+        };
+        assert_ne!(outer, inner);
+        assert!(!f.returns_scalar());
     }
 }

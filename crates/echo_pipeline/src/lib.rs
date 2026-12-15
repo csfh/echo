@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use echo_ast::{BindLeader, File};
+use echo_ast::File;
 use echo_cache::project_root_for;
 use echo_cache::{ArtifactStore, CacheLayout};
 use echo_codegen::{decode_ir_artifact, emit_llvm_with, encode_ir_artifact};
@@ -19,13 +19,12 @@ use echo_codegen::{decode_ir_artifact, emit_llvm_with, encode_ir_artifact};
 /// Re-export for hosts (`xo`, tests).
 pub use echo_codegen::OptLevel;
 use echo_diagnostics::Diagnostics;
-use echo_hir::{HirModule, HirStmt, lower_file};
+use echo_hir::{HirModule, lower_file};
 use echo_mir::{LoweredProgram, MirProgram, ModuleLowerInput, lower_program};
 use echo_resolver::{
     ProjectChecked, ResolveParseCacheStats, check_entry_with_overlays, module_bind_name,
 };
-use echo_semantics::{BindingKind, SemanticModel, TypeTable};
-use echo_source::Span;
+use echo_semantics::TypeTable;
 use echo_std::is_runtime_module_path;
 
 /// Stable crate identity for workspace linkage checks.
@@ -48,15 +47,15 @@ pub struct AnalyzedModule {
     pub path: PathBuf,
     /// Source AST with spans (provenance).
     pub file: Option<File>,
+    /// Dirty document text for cross-file editor ranges in this analysis.
+    pub overlay: Option<String>,
     /// HIR built with import classification and method tables.
     pub hir: HirModule,
     /// Import bind name → resolved module path.
     pub imports: HashMap<String, PathBuf>,
     /// Export names from this module.
     pub exports: Vec<String>,
-    /// Bind/kind/struct typing facts for MIR (consume-only).
-    pub semantic: SemanticModel,
-    /// Checker's final type for every expression.
+    /// Checker types, definition identities and lifetime obligations.
     pub types: TypeTable,
 }
 
@@ -89,7 +88,7 @@ pub fn analyze(entry: &Path, opts: &AnalyzeOptions) -> AnalysisProduct {
 
     let checked: ProjectChecked = check_entry_with_overlays(entry, store.as_ref(), &opts.overlays);
 
-    let modules = package_modules(&checked);
+    let modules = package_modules(&checked, &opts.overlays);
 
     AnalysisProduct {
         entry: checked.graph.entry.clone(),
@@ -99,7 +98,10 @@ pub fn analyze(entry: &Path, opts: &AnalyzeOptions) -> AnalysisProduct {
     }
 }
 
-fn package_modules(checked: &ProjectChecked) -> Vec<AnalyzedModule> {
+fn package_modules(
+    checked: &ProjectChecked,
+    overlays: &HashMap<PathBuf, String>,
+) -> Vec<AnalyzedModule> {
     let mut out = Vec::new();
     for unit in &checked.graph.modules {
         if is_runtime_module_path(&unit.path) {
@@ -113,10 +115,14 @@ fn package_modules(checked: &ProjectChecked) -> Vec<AnalyzedModule> {
                 imports.insert(name, target.clone());
             }
         }
+        let types = checked.types.get(&unit.path).cloned().unwrap_or_default();
         let exports: Vec<String> = unit.facts.exports.iter().map(|e| e.name.clone()).collect();
 
         let (file, hir) = match unit.parsed.file.as_ref() {
-            Some(f) => (Some(f.clone()), lower_file(f, &import_names)),
+            Some(f) => (
+                Some(f.clone()),
+                lower_file(f, &import_names, &types.resolution),
+            ),
             None => (
                 None,
                 HirModule {
@@ -126,104 +132,17 @@ fn package_modules(checked: &ProjectChecked) -> Vec<AnalyzedModule> {
             ),
         };
 
-        let semantic = build_semantic_model(&hir, &import_names);
-        let types = checked.types.get(&unit.path).cloned().unwrap_or_default();
-
         out.push(AnalyzedModule {
+            overlay: overlays.get(&unit.path).cloned(),
             path: unit.path.clone(),
             file,
             hir,
             imports,
             exports,
-            semantic,
             types,
         });
     }
     out
-}
-
-/// The names a module binds, for editor navigation (types are in `types`).
-fn build_semantic_model(hir: &HirModule, import_names: &HashSet<String>) -> SemanticModel {
-    let mut model = SemanticModel::new();
-    let dummy = Span::new(
-        echo_source::SourceId::from_u32(0),
-        echo_source::BytePos(0),
-        echo_source::BytePos(0),
-    );
-    for name in import_names {
-        model.introduce(name.clone(), BindingKind::Module, dummy);
-    }
-    for f in &hir.bodies {
-        for p in &f.params {
-            let is_unnamed_recv = p == echo_hir::RECV_PARAM && f.receiver_struct.is_none();
-            if !is_unnamed_recv {
-                model.introduce(p.clone(), BindingKind::Immutable, f.span);
-            }
-        }
-        collect_binds(&f.body, &mut model);
-    }
-    collect_binds(&hir.entry, &mut model);
-    model
-}
-
-fn binding_from_leader(leader: BindLeader) -> BindingKind {
-    match leader {
-        BindLeader::Tilde => BindingKind::Mutable,
-        BindLeader::Dollar => BindingKind::Immutable,
-        BindLeader::Hash => BindingKind::Const,
-    }
-}
-
-fn collect_binds(stmts: &[HirStmt], model: &mut SemanticModel) {
-    use echo_hir::HirMatchArm;
-    for s in stmts {
-        match s {
-            HirStmt::Bind {
-                leader, name, span, ..
-            } => model.introduce(name.clone(), binding_from_leader(*leader), *span),
-            HirStmt::Assign { name, span, .. } => {
-                model.introduce(name.clone(), BindingKind::Mutable, *span);
-            }
-            HirStmt::If {
-                arms, else_body, ..
-            } => {
-                for (_, body) in arms {
-                    collect_binds(body, model);
-                }
-                if let Some(b) = else_body {
-                    collect_binds(b, model);
-                }
-            }
-            HirStmt::Match { arms, span, .. } => {
-                for arm in arms {
-                    match arm {
-                        HirMatchArm::Ok { name, body } | HirMatchArm::Err { name, body } => {
-                            model.introduce(name.clone(), BindingKind::Immutable, *span);
-                            collect_binds(body, model);
-                        }
-                        HirMatchArm::Default { body }
-                        | HirMatchArm::Values { body, .. }
-                        | HirMatchArm::Type { body, .. } => collect_binds(body, model),
-                    }
-                }
-            }
-            HirStmt::Loop { body, .. } => collect_binds(body, model),
-            HirStmt::TaskSpawn { bind, span, .. }
-            | HirStmt::TaskSpawnFn { bind, span, .. }
-            | HirStmt::TaskJoin { bind, span, .. } => {
-                if let Some(name) = bind {
-                    model.introduce(name.clone(), BindingKind::Immutable, *span);
-                }
-            }
-            HirStmt::EffectBlock { bind, body, span } => {
-                collect_binds(body, model);
-                if let Some(name) = bind {
-                    model.introduce(name.clone(), BindingKind::Immutable, *span);
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Lower an analysis product to MIR. **Refuses** when `!product.is_ok()`.
@@ -714,7 +633,6 @@ $ c = counter { n: 0 }
         );
         assert!(product.is_ok(), "{:?}", product.diagnostics.items());
         let m = &product.modules[0];
-        assert_eq!(m.semantic.binds["c"].binding, BindingKind::Immutable);
         let name_span = m
             .file
             .as_ref()
@@ -725,6 +643,10 @@ $ c = counter { n: 0 }
                 })
             })
             .expect("bind c");
+        assert_eq!(
+            m.types.resolution.at(name_span).unwrap().binding,
+            echo_semantics::BindingKind::Immutable
+        );
         assert_eq!(
             m.types.of(name_span),
             Some(&echo_semantics::Type::Named("counter".into()))
@@ -1016,5 +938,28 @@ $ add1 = (a) {
             !saw_ht_seed_as_match,
             "make().seed must not resolve to hash_table.seed"
         );
+    }
+    #[test]
+    fn promotion_uses_the_outer_definition_and_capture_errors_block_lowering() {
+        let (root, path) =
+            temp_echo("~ xs = [0]\n? 1 == 1 {\n    $ item = [42]\n    ~ xs = item\n}\n^ xs[0]\n");
+        let product = analyze(&path, &AnalyzeOptions::default());
+        let program = mir_program(&product).unwrap();
+        let f = program
+            .functions
+            .iter()
+            .find(|f| f.name == "__toplevel")
+            .unwrap();
+        assert!(
+            f.cfg
+                .blocks
+                .iter()
+                .flat_map(|b| &b.ops)
+                .any(|op| matches!(op, echo_mir::MirOp::ScopePromote { target: 0, .. }))
+        );
+        fs::write(&path, "~ xs = [0]\n$ bad = () {\n    ~ xs = [42]\n}\n").unwrap();
+        let rejected = analyze(&path, &AnalyzeOptions::default());
+        assert!(lower_to_mir(&rejected).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

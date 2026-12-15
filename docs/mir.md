@@ -80,6 +80,13 @@ then sees native `f64` operands.
 
 ### Scope ownership ops (MIR)
 
+`BodyTypes` reads the checker's region-qualified occurrences and transfer
+destinations. A source slot maps to its definition and region or a borrowed
+parameter. `inject_lifetime` associates these places with open dynamic frames
+and retains a fallback for generated temporaries without a declaration.
+A loop may re-enter the same lexical region many times. Each exit retires the
+frame mapping. The runtime store barrier handles aliases and foreign owners.
+
 | Op | Role |
 |----|------|
 | `ScopeEnter { id }` | Push dynamic ownership frame (`id` is per-function compile-time id; re-entrant across calls) |

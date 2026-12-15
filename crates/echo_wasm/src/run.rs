@@ -176,9 +176,10 @@ pub(crate) fn package_modules(checked: &ProjectChecked) -> Vec<ModuleLowerInput>
                 imports.insert(name, target.clone());
             }
         }
+        let types = checked.types.get(&unit.path).cloned().unwrap_or_default();
         let exports: Vec<String> = unit.facts.exports.iter().map(|e| e.name.clone()).collect();
         let hir = match unit.parsed.file.as_ref() {
-            Some(f) => lower_file(f, &import_names),
+            Some(f) => lower_file(f, &import_names, &types.resolution),
             None => echo_hir::HirModule {
                 import_modules: import_names.clone(),
                 ..echo_hir::HirModule::default()
@@ -189,7 +190,7 @@ pub(crate) fn package_modules(checked: &ProjectChecked) -> Vec<ModuleLowerInput>
             hir,
             imports,
             exports,
-            types: checked.types.get(&unit.path).cloned().unwrap_or_default(),
+            types,
         });
     }
     out

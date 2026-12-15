@@ -1,0 +1,15 @@
+; Each block has its own item. The list assigned to rows survives both blocks.
+/ std/io
+/ std/str
+
+$ input = 21
+~ rows = ["start"]
+? input > 0 {
+    $ item = input
+    ~ rows = [str.from_int(item * 2)]
+}
+? input == 21 {
+    $ item = "answer"
+    io.print("{item}")
+    io.print(rows[0])
+}

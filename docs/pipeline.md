@@ -65,7 +65,7 @@ Language Spec (ADR 0015). The **executable contract** is `echo26/` via `e26`.
           │
           ▼
 ┌───────────────────┐
-│  echo_semantics   │  scopes, binds, kinds → Diagnostics
+│  echo_semantics   │  DefId, regions, types → TypeTable + Diagnostics
 └─────────┬─────────┘
           │
           ▼
@@ -315,7 +315,7 @@ Remaining language work is honesty slices on already-locked surface (see
 | `echo_parser` | Parse |
 | `echo_index` | Project facts |
 | `echo_resolver` | Graph, imports, merge |
-| `echo_semantics` | Scopes, effects, inference |
+| `echo_semantics` | Resolution, lexical regions, effects, inference |
 | `echo_hir` | High-level analyzed IR |
 | `echo_mir` | Mid-level executable IR |
 | `echo_codegen` / `_abi` | LLVM + ABI |

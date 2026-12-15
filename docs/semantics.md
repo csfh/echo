@@ -366,6 +366,44 @@ from the stored shape. See `docs/hir.md`.
 Call-through of outer **params** as callees used to skip capture and SEGV.
 Callees now share `check_name_use` with value uses (`echo26/check/capture/003`–`004`).
 
+### Definition identity and lifetime
+
+Each declaration has a `DefId` in the analyzed graph. Its identifier span
+includes the source ID, so equal offsets in two files are distinct. The
+checker resolves reads, callees, writes, exports and interpolations to that ID.
+Type inference uses the resolved ID in each scope. A match arm can refine the
+type of a use without changing the definition or sibling arms. IDs belong to
+one analysis and must be rebuilt after an edit.
+
+A parameter may reuse an outer spelling. It has its own ID, so a call through
+that parameter invokes the supplied value. In a closed body, assigning to an
+outer mutable slot or interpolating an outer local is a capture and fails
+with `sem-capture`. An explicit task capture creates a parameter linked to
+the parent definition. See `echo26/check/capture/` and `echo26/run/fn/023*`.
+
+```echo
+~ rows = ["start"]
+? 1 == 1 {
+    $ item = "first"
+    ~ rows = [item]
+}
+? 2 == 2 {
+    $ item = 42
+}
+```
+
+The two `item` declarations have independent types and sibling regions.
+The assignment targets the original `rows` definition. Its new list and
+reachable string must survive the first block.
+
+`TypeTable::region_type` pairs the inferred type with a lifetime requirement.
+Plain words need no owner. A local slot lives in a lexical region. Managed
+parameters borrow a handle from the caller or task capture. For each write,
+store and valued return, `Resolution::transfer` records the source region and
+destination. A function return transfers to the caller, while a local block
+result goes to the enclosing region. A dynamic destination leaves the final
+owner to the runtime store barrier. See [memory](memory.md).
+
 ### Bind before use (locked)
 
 A name is in scope only **after** its bind in that region. Same rule for every

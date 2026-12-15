@@ -264,13 +264,17 @@ fn walk_task_body(body: &TaskBody, out: &mut Vec<NameHit>, in_struct: bool) {
 fn walk_expr(expr: &Expr, out: &mut Vec<NameHit>) {
     match expr {
         Expr::Name(i) => push_ident(out, i, NameRole::Use),
-        Expr::Number { .. }
-        | Expr::Duration { .. }
-        | Expr::String { .. }
-        | Expr::Bytes { .. }
-        | Expr::Locator { .. }
-        | Expr::Bool { .. }
-        | Expr::Receiver { .. } => {}
+        Expr::String { kind, text, span }
+        | Expr::Bytes { kind, text, span }
+        | Expr::Locator { kind, text, span } => {
+            if *kind == echo_ast::StringKind::Rich {
+                for n in echo_semantics::interpolation_names(text, *span) {
+                    push_ident(out, &n, NameRole::Use);
+                }
+            }
+        }
+        Expr::Number { .. } | Expr::Duration { .. } | Expr::Bool { .. } | Expr::Receiver { .. } => {
+        }
         Expr::Unary { expr, .. } | Expr::WidthCast { expr, .. } => walk_expr(expr, out),
         Expr::Binary { left, right, .. }
         | Expr::Range {

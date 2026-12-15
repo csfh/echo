@@ -16,15 +16,14 @@ by lowering.
 
 1. Introduce **`echo_pipeline`** as the shared library entry for analyze/compile.
 2. Successful analysis yields an **`AnalysisProduct`** packaging per-module AST,
-   HIR (with spans), **`SemanticModel`**, import maps, exports, diagnostics, and
+   HIR (with spans), the checker’s `TypeTable`, import maps, exports, diagnostics, and
    `is_ok()`.
 3. **Executable lowering and codegen run only when `product.is_ok()`.**
-4. HIR lowering classifies module vs value operations using the analysis import
-   set; method tables live on `HirModule` from the same lower.
-5. MIR reads value types only from the checker's `TypeTable` (by span); it
-   does not invent types. *(Amended 2026-12-11: MIR's own name-keyed struct
-   flow was removed; `SemanticModel` now holds bind names for editor
-   navigation only.)*
+4. HIR uses resolved definitions to classify module operations and direct
+   calls. Method tables live on `HirModule`.
+5. The checker owns occurrence types, definition IDs and lexical regions.
+   MIR uses these facts for representation and ownership. Navigation uses
+   the same definition links. *(Amended 2026-12-14 for G9.)*
 6. Each `MirFn` carries a structured `body` and an SSA **`MirCfg`** (basic
    blocks, terminators, φ-nodes, versioned names). **Codegen emits from the
    SSA CFG.**

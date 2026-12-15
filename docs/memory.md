@@ -111,12 +111,27 @@ scope-based.
 ## Pipeline (slice 2)
 
 ```text
-structured MIR + checker types (TypeTable)
+structured MIR + checker types and lexical regions (TypeTable)
   → inject_lifetime   # outward promote + leave-scope exits
   → CFG → SSA → …
 codegen
   → echo_runtime_scope_*   # registries; immediate free on exit
 ```
+
+### Static regions and dynamic ownership
+
+A `RegionId` identifies a lexical region within one checked source. Within
+an activation, an ancestor outlives its descendants. Lexical containment alone
+cannot prove that relation across a function or task boundary. Task capture
+parameters borrow the original handles for the task's lifetime.
+
+The checker records where a value must survive. MIR maps a checked place
+(region and definition) to the frame active at its introduction. This keeps
+separate loop iterations, recursive calls and scopes introduced while
+lowering effects distinct. A binding's lexical lifetime is a lower bound on
+the lifetime of its contents. Aliases may already have an older owner.
+The runtime checks actual owners, including stores through borrowed containers
+and transfers between workers. No inward move follows from a shorter alias.
 
 ### MIR ops
 
@@ -156,7 +171,8 @@ Full signatures: [`runtime-abi.md`](runtime-abi.md) § Memory reclamation.
 | **Slice 2 (landed)** | Precise promote targets; demotion helpers; owning_scope facts (later removed: nothing read them); **immediate physical free** |
 | **Graph promote (landed)** | Runtime region evacuation + header epoch; nest/cycle/shared unit tests; e26 `run/lifetime/010`–`012` |
 | **Physical free today** | **Immediate** on `scope_exit` / `scope_release`; `enqueue_release` + `drain_deferred` for short-batch points |
-| **Still open** | Richer illegal-escape diagnostics; industrial region types (SOTA G9). Demotion was removed: name-keyed inward moves are unsound under immediate free |
+| **Definition and region types** | Checked slots, captures, lexical outlives queries and transfer destinations feed MIR. Dynamic graph ownership stays in the runtime. |
+| **Still open** | Static summaries of aliasing across indirect calls. Demotion remains disabled. |
 | **Gap framing** | Incomplete reclaim is a **gap** for unfinished edges only — not a competing GC design |
 
 Product model remains **scope-owned dispose** — still **not** tracing GC.
