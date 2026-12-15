@@ -25,7 +25,6 @@ echo_resolver = { path = "../echo_resolver" }
 echo_pipeline = { path = "../echo_pipeline" }
 echo_fingerprint = { path = "../echo_fingerprint" }
 echo_cache = { path = "../echo_cache" }
-echo_build = { path = "../echo_build" }
 echo_reflection = { path = "../echo_reflection" }
 echo_lsp = { path = "../echo_lsp" }
 echo_oci = { path = "../echo_oci" }

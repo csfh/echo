@@ -21,13 +21,13 @@ pub use resolve::{
 pub use virtual_fs::VirtualSources;
 
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use echo_ast::Expr;
-use echo_cache::{ArtifactStore, PhaseCacheKey};
+use echo_cache::ArtifactStore;
 use echo_diagnostics::{Diagnostic, Diagnostics};
-use echo_fingerprint::{ArtifactPhase, Fingerprint};
 use echo_index::{ExportKind, PathSeg};
 use echo_semantics::{
     BindingKind, ExportTypes, ImportedModule, ModuleExport, ReturnShape, StructTypes, Type,
@@ -202,59 +202,6 @@ fn run_semantic_checks(
         tables.insert(unit.path.clone(), types);
     }
     tables
-}
-
-/// Fingerprint all module paths + contents (stable order) for phase cache keys.
-#[must_use]
-pub fn graph_source_fingerprint(graph: &ResolvedGraph) -> Fingerprint {
-    Fingerprint::from_bytes(&graph_source_bytes(graph))
-}
-
-/// Stable bytes for all modules in the graph (sorted paths + contents).
-#[must_use]
-pub fn graph_source_bytes(graph: &ResolvedGraph) -> Vec<u8> {
-    let mut paths: Vec<&Path> = graph.modules.iter().map(|m| m.path.as_path()).collect();
-    paths.sort();
-    let mut buf = Vec::new();
-    for p in paths {
-        let path_s = p.to_string_lossy();
-        buf.extend_from_slice(&(path_s.len() as u64).to_le_bytes());
-        buf.extend_from_slice(path_s.as_bytes());
-        match fs::read(p) {
-            Ok(bytes) => {
-                buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-                buf.extend_from_slice(&bytes);
-            }
-            Err(_) => {
-                buf.extend_from_slice(&0u64.to_le_bytes());
-            }
-        }
-    }
-    buf
-}
-
-/// Cache key for LLVM IR.
-///
-/// [`ArtifactPhase::Codegen`] already fingerprints the full frontend→MIR→codegen
-/// stack; extras restate check/lower digests and graph content for explicitness.
-#[must_use]
-pub fn codegen_phase_key(graph: &ResolvedGraph) -> PhaseCacheKey {
-    use echo_fingerprint::phase_fingerprint;
-    let content = graph_source_fingerprint(graph);
-    let check_fp = phase_fingerprint(ArtifactPhase::Check, &[]);
-    let lower_fp = phase_fingerprint(ArtifactPhase::Lower, &[]);
-    let content_s = content.as_str().to_string();
-    let check_s = check_fp.fingerprint.as_str().to_string();
-    let lower_s = lower_fp.fingerprint.as_str().to_string();
-    PhaseCacheKey::for_source(
-        ArtifactPhase::Codegen,
-        content_s.as_bytes(),
-        &[
-            ("graph", content_s.as_str()),
-            ("check_fp", check_s.as_str()),
-            ("lower_fp", lower_s.as_str()),
-        ],
-    )
 }
 
 /// Last `Name` segment: `std/net/http` → `http`, `./math` → `math`.

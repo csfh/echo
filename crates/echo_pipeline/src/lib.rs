@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use echo_ast::{BindLeader, File};
-use echo_build::project_root_for;
+use echo_cache::project_root_for;
 use echo_cache::{ArtifactStore, CacheLayout};
 use echo_codegen::{decode_ir_artifact, emit_llvm_with, encode_ir_artifact};
 
@@ -346,15 +346,11 @@ pub fn compile_to_llvm_with(entry: &Path, opts: &AnalyzeOptions, opt: OptLevel) 
     }
 }
 
-/// Fingerprint on-disk module graph + opt + stage fingerprints for IR cache.
-///
-/// [`PhaseCacheKey::for_source`] for [`ArtifactPhase::Codegen`] already hashes
-/// the full frontend→MIR→codegen component stack (see `phase_components`).
-/// Extras still record graph content, nested stage digests, ABI, and [`OptLevel`]
-/// so opt levels never collide and keys stay explicit for cache doctor/debug.
+/// The phase fingerprint already names this compiler build; the key adds the
+/// graph's sources and the [`OptLevel`].
 fn codegen_ir_cache_key(product: &AnalysisProduct, opt: OptLevel) -> echo_cache::PhaseCacheKey {
     use echo_cache::PhaseCacheKey;
-    use echo_fingerprint::{ArtifactPhase, Fingerprint, RUNTIME_ABI_VERSION, phase_fingerprint};
+    use echo_fingerprint::ArtifactPhase;
 
     let mut buf = Vec::new();
     let mut paths: Vec<_> = product.modules.iter().map(|m| m.path.clone()).collect();
@@ -370,28 +366,7 @@ fn codegen_ir_cache_key(product: &AnalysisProduct, opt: OptLevel) -> echo_cache:
             buf.extend_from_slice(&0u64.to_le_bytes());
         }
     }
-    let content = Fingerprint::from_bytes(&buf);
-    let check_fp = phase_fingerprint(ArtifactPhase::Check, &[]);
-    let lower_fp = phase_fingerprint(ArtifactPhase::Lower, &[]);
-    let codegen_fp = phase_fingerprint(ArtifactPhase::Codegen, &[]);
-    let cs = content.as_str().to_string();
-    let cfp = check_fp.fingerprint.as_str().to_string();
-    let lfp = lower_fp.fingerprint.as_str().to_string();
-    let gfp = codegen_fp.fingerprint.as_str().to_string();
-    let opt_s = opt.as_str();
-    let abi = RUNTIME_ABI_VERSION.to_string();
-    PhaseCacheKey::for_source(
-        ArtifactPhase::Codegen,
-        cs.as_bytes(),
-        &[
-            ("graph", cs.as_str()),
-            ("check_fp", cfp.as_str()),
-            ("lower_fp", lfp.as_str()),
-            ("codegen_fp", gfp.as_str()),
-            ("runtime_abi", abi.as_str()),
-            ("opt", opt_s),
-        ],
-    )
+    PhaseCacheKey::for_source(ArtifactPhase::Codegen, &buf, &[("opt", opt.as_str())])
 }
 
 /// Convenience: lower product to MIR program only when ok.
@@ -932,61 +907,22 @@ $ add1 = (a) {
     }
 
     #[test]
-    fn ir_cache_key_includes_codegen_and_abi() {
-        let (root, path) = temp_echo("^ 1\n");
-        let product = analyze(
-            &path,
-            &AnalyzeOptions {
-                use_cache: false,
-                ..Default::default()
-            },
-        );
-        assert!(product.is_ok());
-        let k = codegen_ir_cache_key(&product, OptLevel::O0);
-        // Blob name must be stable for same inputs and distinct across opt.
-        let k2 = codegen_ir_cache_key(&product, OptLevel::O2);
-        assert_ne!(k.blob_name(), k2.blob_name());
-        assert_eq!(
-            codegen_ir_cache_key(&product, OptLevel::O0).blob_name(),
-            k.blob_name()
-        );
-        // Codegen phase stack must include MIR (for-in/SSA fixes invalidate IR).
-        use echo_fingerprint::{ArtifactPhase, CompilerComponent, phase_components};
-        assert!(
-            phase_components(ArtifactPhase::Codegen).contains(&CompilerComponent::MirLowerer),
-            "IR cache phase must fingerprint mir_lowerer"
-        );
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn ir_cache_hit_then_versioned_key_differs_from_empty_extras() {
-        // `PhaseCacheKey::for_source(Codegen, graph, &[])` still embeds the full
-        // component stack; opt/graph extras only further specialize.
-        use echo_cache::PhaseCacheKey;
-        use echo_fingerprint::ArtifactPhase;
-        let (root, path) = temp_echo("^ 7\n");
-        let product = analyze(
-            &path,
-            &AnalyzeOptions {
-                use_cache: false,
-                ..Default::default()
-            },
-        );
-        assert!(product.is_ok());
-        let full = codegen_ir_cache_key(&product, OptLevel::O0);
-        let bare = PhaseCacheKey::for_source(
-            ArtifactPhase::Codegen,
-            b"same-source-bytes-not-used-as-graph",
-            &[],
-        );
-        // Different source material → different blob names (sanity).
-        assert_ne!(full.blob_name(), bare.blob_name());
-        // Full key is stable.
-        assert_eq!(
-            codegen_ir_cache_key(&product, OptLevel::O0).blob_name(),
-            full.blob_name()
-        );
+    fn changing_an_import_invalidates_cached_ir() {
+        let (root, path) = temp_echo("/ ./lib\n^ lib.answer()\n");
+        let lib = root.join("lib.echo");
+        fs::write(&lib, "$ answer = () {\n    ^ 7\n}\n\\ answer\n").unwrap();
+        let opts = AnalyzeOptions {
+            use_cache: true,
+            ..Default::default()
+        };
+        let first = compile_to_llvm(&path, &opts);
+        assert!(first.analysis.is_ok(), "{:?}", first.diagnostics.items());
+        assert!(compile_to_llvm(&path, &opts).ir_cache_hit);
+        fs::write(&lib, "$ answer = () {\n    ^ 8\n}\n\\ answer\n").unwrap();
+        let changed = compile_to_llvm(&path, &opts);
+        assert!(changed.analysis.is_ok());
+        assert!(!changed.ir_cache_hit);
+        assert_ne!(first.ir, changed.ir);
         let _ = fs::remove_dir_all(root);
     }
 

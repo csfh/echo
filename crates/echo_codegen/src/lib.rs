@@ -6853,23 +6853,14 @@ fn aot_binary_cache_key_for_runtime(
     runtime_build: &str,
 ) -> echo_cache::PhaseCacheKey {
     use echo_cache::PhaseCacheKey;
-    use echo_fingerprint::{ArtifactPhase, RUNTIME_ABI_VERSION, phase_fingerprint};
-    let abi = RUNTIME_ABI_VERSION.to_string();
-    let lower = phase_fingerprint(ArtifactPhase::Lower, &[]);
-    let codegen = phase_fingerprint(ArtifactPhase::Codegen, &[]);
-    let lower_s = lower.fingerprint.as_str().to_string();
-    let codegen_s = codegen.fingerprint.as_str().to_string();
-    let opt_s = opt.as_str();
+    use echo_fingerprint::ArtifactPhase;
     PhaseCacheKey::for_source(
         ArtifactPhase::Codegen,
         ir.as_bytes(),
         &[
             ("artifact", "aot_binary"),
-            ("runtime_abi", abi.as_str()),
             ("runtime_build", runtime_build),
-            ("lower_fp", lower_s.as_str()),
-            ("codegen_fp", codegen_s.as_str()),
-            ("opt", opt_s),
+            ("opt", opt.as_str()),
             ("link", mode.as_str()),
         ],
     )

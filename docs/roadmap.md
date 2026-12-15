@@ -8,7 +8,7 @@ toolchain. Spec source of truth: [`syntax.md`](syntax.md). Vertical checklist:
 | | |
 |--|--|
 | **Surface status** | **Core locked** — ready for frontend implementation |
-| **Implementation** | Language: execute verticals ongoing · **Infra: fingerprint/cache/build v0** |
+| **Implementation** | Language: execute verticals ongoing · **Infra: parse, IR and AOT caches** |
 | **Exercise sources** | [`examples/`](../examples/), [`std/`](../std/), [`echo26/`](../echo26/) |
 | **CLI** | `xo lex` · `ast` · `check` · `run` · `build` · `cache` · `e26 --binary …` |
 
@@ -297,7 +297,7 @@ Language features ship as **verticals** ([`implementation.md`](implementation.md
 | **4** | Execute | MIR + LLVM AOT/JIT (`xo run` / `ir` / `build`) | **Active:** i64, lists, strings, structs/methods, result/option, multi-file; expand surface. **Opt ownership:** MIR = form/escape; LLVM = `-O0`…`-O3`/`-Oz` mid-end |
 | **5** | Fmt | `xo fmt` | **v0 done** — shared AST pretty-print; `-w` write |
 | **6** | LSP | diagnostics, tokens, goto, complete, format | **v0:** docs + diags; more features later |
-| **7** | Cache / build | fingerprint + cache + plan | **v4:** parse + check + IR + AOT binary; IR keys include opt; LSP uses same cache |
+| **7** | Cache / build | fingerprint + cache | **v4:** parse + IR + AOT binary; IR keys include opt; LSP uses same cache |
 | **8** | AOT polish | `xo build`, link, opts | **Opt levels landed**; runtime `.a` finder takes newest in-profile; missing-symbol hint to rebuild `echo_runtime` |
 | **9** | www | Public language + std docs | User-facing mirror of locked surface |
 

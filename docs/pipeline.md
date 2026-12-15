@@ -133,9 +133,8 @@ LSP/check/reflection: real Echo AST + exports (no free userland print)
 Does not redefine language meaning; wraps the spine for reuse:
 
 ```text
-echo_fingerprint  →  phase invalidation + component versions
+echo_fingerprint  →  phase keys (compiler build + inputs)
 echo_cache        →  `.xo/` layout + ArtifactStore
-echo_build        →  BuildMode / plan / cascade helpers
 ```
 
 CLI: `xo cache status|doctor|clean` (v0). Pipeline phases do **not** yet

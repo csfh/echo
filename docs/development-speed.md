@@ -56,7 +56,7 @@ Rust/Cargo (or the hooks themselves). Pure docs / `std/**/*.echo` /
 ## Cache / incremental (infra)
 
 ```bash
-cargo test -p echo_fingerprint -p echo_cache -p echo_build
+cargo test -p echo_fingerprint -p echo_cache
 ./target/debug/xo cache doctor
 ./target/debug/xo cache status
 ./target/debug/xo cache gc
@@ -91,13 +91,12 @@ Cache dirs under `.xo/cache/`:
 | Phase dir | Used by |
 |-----------|---------|
 | `parse/` | resolve / check / run (v2) |
-| `check/` | `xo check` + compile front-end (v1) |
 | `codegen/` | LLVM IR (v3) + AOT binaries (v4, distinct keys) |
 
 `--no-cache` and `--cache-status` on check, run, ir, and build (`aot cache` on run).
 
 **When to use `--no-cache`:** after changing `std/**/*.echo`, `echo_runtime`
-ABI, or task/net surface, stale parse/check/codegen artifacts can mask new
+ABI, or task/net surface, stale parse/codegen artifacts can mask new
 symbols or wrong std. Prefer:
 
 ```bash
@@ -106,11 +105,9 @@ symbols or wrong std. Prefer:
 ./target/debug/xo cache clean
 ```
 
-`STDLIB_VERSION` / `RUNTIME_ABI_VERSION` in `echo_fingerprint` should bump when
-those surfaces change (a std wrapper, a new or re-shaped `echo_runtime_*` symbol) so
-healthy cache keys diverge. A change to `echo_runtime` behavior alone needs no bump:
-the runtime build id (`docs/incremental.md` § Runtime build id) is derived from its
-sources, keys the linked-binary cache, and makes `xo` refuse a stale
+No cache version needs bumping: every key names the compiler build, and the
+runtime build id (`docs/incremental.md` § Runtime build id) is derived from the
+runtime's sources, keys the linked-binary cache, and makes `xo` refuse a stale
 `libecho_runtime.a` with the rebuild command (`cargo build -p echo_runtime`).
 `--no-cache` is the escape hatch when in doubt.
 

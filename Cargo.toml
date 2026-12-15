@@ -19,7 +19,6 @@ members = [
   "crates/echo_pipeline",
   "crates/echo_fingerprint",
   "crates/echo_cache",
-  "crates/echo_build",
   "crates/echo_reflection",
   "crates/echo_lsp",
   "crates/echo_wasm",

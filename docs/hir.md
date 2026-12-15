@@ -37,12 +37,6 @@ HIR is source-shaped IR with **import classification**, **method tables**, and
 - Every `HirExpr` has `span`; stmts carry `span` for provenance.
 - Built only as part of `AnalysisProduct`; hosts use `echo_pipeline`, not raw lower.
 
-## Schema / cache
-
-When HIR node shapes change in a way that would invalidate stored lower
-artifacts, bump `HIR_SCHEMA_VERSION` / `HIR_LOWERER_VERSION` in
-`echo_fingerprint` ([`incremental.md`](incremental.md)).
-
 ## Open questions
 
 - How much desugaring stays in HIR vs MIR as surface grows

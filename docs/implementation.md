@@ -68,7 +68,7 @@ www           user docs / search index
 **Incremental build (orthogonal, wrap the spine):**
 
 ```text
-echo_fingerprint → echo_cache → echo_build
+echo_fingerprint → echo_cache
 ```
 
 ---
@@ -146,9 +146,8 @@ does not apply; do not skip applicable rows silently.
 
 | Item | Crate | Notes |
 |------|--------|-------|
-| Phase fingerprint | `echo_fingerprint` | Phases, component versions, cascade ([`incremental.md`](incremental.md)) |
+| Phase fingerprint | `echo_fingerprint` | Phases + compiler build in every key ([`incremental.md`](incremental.md)) |
 | Artifact cache | `echo_cache` | `.xo/` + `ArtifactStore` put/get |
-| Schedule / plan | `echo_build` | `BuildMode`, `plan_all_phases`, cascade helpers |
 | CLI cache UX | `xo cache` + `xo check --cache-status` | parse, codegen IR and AOT caches; semantics always runs |
 
 ### 2.7 CLI (`xo`)

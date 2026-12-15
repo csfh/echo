@@ -20,7 +20,7 @@ Usage:
 Layers (grow with the codebase):
   source diagnostics syntax lexer ast parser semantics hir mir
   codegen codegen-abi runtime std std-test index resolver fingerprint
-  cache build reflection lsp wasm oci xo e26 echo26 examples pipeline web docs
+  cache reflection lsp wasm oci xo e26 echo26 examples pipeline web docs
 
 Environment:
   GATE_ECHO_COMMANDS=1       Print each command before running it
@@ -111,7 +111,6 @@ layer_to_crate() {
     resolver) printf 'echo_resolver\n' ;;
     fingerprint) printf 'echo_fingerprint\n' ;;
     cache) printf 'echo_cache\n' ;;
-    build) printf 'echo_build\n' ;;
     reflection) printf 'echo_reflection\n' ;;
     lsp) printf 'echo_lsp\n' ;;
     wasm) printf 'echo_wasm\n' ;;
@@ -150,7 +149,6 @@ route_path_to_layer() {
     crates/echo_resolver/*) printf 'resolver\n' ;;
     crates/echo_fingerprint/*) printf 'fingerprint\n' ;;
     crates/echo_cache/*) printf 'cache\n' ;;
-    crates/echo_build/*) printf 'build\n' ;;
     crates/echo_reflection/*) printf 'reflection\n' ;;
     crates/echo_lsp/*) printf 'lsp\n' ;;
     crates/echo_wasm/*) printf 'wasm\n' ;;

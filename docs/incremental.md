@@ -1,9 +1,9 @@
-# Incremental build (fingerprint · cache · plan)
+# Incremental build (fingerprint · cache)
 
 | | |
 |--|--|
-| **Status** | **v4** — parse + check + IR + **AOT binary** caches; **LSP document model** |
-| **Owners** | `echo_fingerprint`, `echo_cache`, `echo_build`, thin `xo cache` |
+| **Status** | **v4** — parse + IR + **AOT binary** caches; **LSP document model** |
+| **Owners** | `echo_fingerprint`, `echo_cache`, thin `xo cache` |
 | **Related** | [`pipeline.md`](pipeline.md) §2, [`architecture.md`](architecture.md), ADR 0001 |
 
 ## Policy (locked)
@@ -11,15 +11,12 @@
 1. **Orthogonal to language meaning.** Cache never redefines syntax, scopes, or
    runtime behavior. A hit must be bit-identical to a cold recompute of that phase.
 2. **Phase-keyed.** Artifacts are addressed by **source inputs** + the
-   **compiler build** + **compiler component versions** for that phase (see
-   `phase_fingerprint`).
+   **compiler build** for that phase (see `phase_fingerprint`).
 3. **A rebuilt compiler never reuses artifacts.** `compiler_build_id` (the
-   running executable's path, size and mtime) is in every key, so a code change
-   cannot serve stale output even when no `*_VERSION` was bumped. Before
-   2026-12-11 only the versions were keyed, and a MIR fix kept serving the old
-   IR. The `*_VERSION` constants are therefore redundant for correctness;
-   they are kept for now and are a candidate for removal.
-4. **No PHP / Composer.** Project metadata is Echo-only (`ProjectMetadata`);
+   running executable's path, size and mtime) is in every key, so there is no
+   version number to bump. (Until 2026-12-11 hand-bumped component versions
+   were keyed instead, and a MIR fix kept serving the old IR; they were removed.)
+4. **No PHP / Composer.** Project metadata is Echo-only;
    package roots follow [`modules.md`](modules.md) / [`stdlib.md`](stdlib.md).
 5. **Hosts stay thin.** `xo` and LSP call these crates; they do not reimplement
    invalidation rules.
@@ -31,20 +28,15 @@ Project cache root: **`{project}/.xo/`**
 ```text
 .xo/
   cache/
-    lex/<compiler-stamp>/ …
     parse/<compiler-stamp>/ …
-    index/<compiler-stamp>/ …
-    resolve/<compiler-stamp>/ …
-    check/<compiler-stamp>/ …
-    lower/<compiler-stamp>/ …
-    codegen/<compiler-stamp>/ …
-    diagnostics/<compiler-stamp>/ …
+    codegen/<compiler-stamp>/ …     # IR text and AOT binaries
+    …                               # one directory per ArtifactPhase
   index/          # reserved for project fact files
   tmp/            # atomic renames
 ```
 
 `<compiler-stamp>` is `phase_fingerprint(phase, &[])` (format + phase +
-component versions). Source extras stay in the blob file name. `xo cache gc`
+compiler build). Source extras stay in the blob file name. `xo cache gc`
 deletes other stamps, leftover files in a phase root (pre-v2 flat layout), and
 `.xo/tmp` leftovers. `xo cache clean` still removes the whole `.xo` tree.
 
@@ -57,71 +49,27 @@ xo cache clean  [--path DIR]
 xo cache gc     [--path DIR]   # DIR is the project root; a file walks to Cargo.toml / .git
 ```
 
-## Phases
+## Phases and keys
 
-Aligned with the standalone pipeline (not the old PHP toolchain):
+`ArtifactPhase` names the cache directories: `lex`, `parse`, `index`, `check`,
+`lower`, `codegen`. Only `parse` and `codegen` store blobs today. A key is
+`phase_fingerprint(phase, extras)`: `CACHE_FORMAT_VERSION`, the phase name,
+`compiler_build_id`, then the caller's extras (source hash, opt level, …).
 
-| Phase | Rough producer | Typical consumer |
-|-------|----------------|------------------|
-| `lex` | `echo_lexer` | parse |
-| `parse` | `echo_parser` / `echo_ast` | index, check |
-| `index` | `echo_index` | resolve |
-| `resolve` | `echo_resolver` | check, multi-file lower |
-| `check` | `echo_semantics` | hosts, lower |
-| `lower` | `echo_hir` + `echo_mir` | codegen |
-| `codegen` | `echo_codegen` | run / build |
-| `diagnostics` | shared codes | LSP / CLI |
+## Crate API
 
-`BuildMode::Check` stops after `check`; `Execute` includes `lower` + `codegen`.
+- `echo_fingerprint`: `ArtifactPhase`, `Fingerprint`, `phase_fingerprint`,
+  `compiler_build_id`.
+- `echo_cache`: `CacheLayout::for_project` → `.xo`,
+  `PhaseCacheKey::for_source(phase, bytes, extra)`,
+  `ArtifactStore::put` / `get` / `contains` / `phase_counts` / `gc`,
+  `project_root_for` (`Cargo.toml` / `.git` walk).
 
-## Components & invalidation
-
-Each phase fingerprint hashes `CACHE_FORMAT_VERSION`, the phase name,
-`compiler_build_id`, and the **versions** of its `CompilerComponent`s (lexer,
-parser, schemas, …).
-
-**Important:** `phase_components(phase)` lists the **full upstream stack** that
-can change that phase’s output without changing source bytes — not only the
-crate that “owns” the phase. Example: `codegen` fingerprints include
-`mir_lowerer` / `hir_lowerer` / `semantics` / `parser`, so a MIR/SSA fix
-invalidates IR cache keys when `MIR_LOWERER_VERSION` (etc.) is bumped, even if
-a caller forgets extra `lower_fp` fields.
-
-| Mode | Behavior |
-|------|----------|
-| `CacheMode::Safe` | Any component change → all phases dirty |
-| `CacheMode::Phase` | Only phases that list the component, plus **downstream** cascade |
-
-Downstream cascade: e.g. dirty `parse` invalidates index → resolve → check →
-lower → codegen → diagnostics.
-
-Bumping a `*_VERSION` is no longer needed for correctness (see policy 3).
-
-## Crate API (v0)
-
-### `echo_fingerprint`
-
-- `ArtifactPhase`, `CompilerComponent`, `CacheMode`
-- `Fingerprint`, `phase_fingerprint`, `phase_components`
-- `invalidated_phases`, `phase_and_downstream`
-
-### `echo_cache`
-
-- `CacheLayout::for_project` → `.xo`
-- `PhaseCacheKey::for_source(phase, bytes, extra)`
-- `ArtifactStore::put` / `get` / `contains` / `phase_counts` / `gc`
-
-### `echo_build`
-
-- `BuildMode`, `BuildJob`, `BuildPlan`
-- `plan_all_phases`, `filter_plan`, `cascade_from`, `phases_to_invalidate`
-- `project_root_for` (Cargo.toml / `.git` walk)
-
-## Milestone roadmap (infra)
+## Milestones
 
 | Step | Goal |
 |------|------|
-| **v0** | Types, versions, store, plan, `xo cache status/clean/doctor` |
+| **v0** | Types, store, `xo cache status/clean/doctor` |
 | **v1** | `xo check` cached semantic diagnostics — **removed 2026-12-11**: the check now hands its inferred types to MIR, so it always runs (≈50 ms on `examples/app/server.echo`) |
 | **v2** | Per-file **parse AST** cache (bincode) during resolve; index facts re-extracted |
 | **v3** | **LLVM IR** cache for `xo run` / `ir` / `build`; skips HIR/MIR/codegen on hit |
@@ -131,8 +79,7 @@ Bumping a `*_VERSION` is no longer needed for correctness (see policy 3).
 
 - **`parse_with_cache`** (`echo_parser`): stores `Option<File>` + diagnostics under
   `.xo/cache/parse/`.
-- Key: file bytes + path + **Index** phase fingerprint (extract/schema changes
-  invalidate) + Parse component versions.
+- Key: file bytes + path + the parse phase fingerprint.
 - On hit: deserialize AST, **`remap_source_ids`** to the current `SourceMap` id;
   lexer tokens are **not** stored (empty `Lexed` — use plain `parse` for lex/ast
   tooling that needs tokens).
@@ -149,11 +96,8 @@ Bumping a `*_VERSION` is no longer needed for correctness (see policy 3).
 ### Codegen IR cache (v3)
 
 - After a successful check, `compile_to_llvm_with` looks up `.xo/cache/codegen/`
-  with graph content + **check_fp** + **lower_fp** + **codegen_fp** +
-  **runtime_abi** + **`opt`** (`O0`…`Oz` via `OptLevel::as_str`).
-  `PhaseCacheKey::for_source(Codegen, …)` also hashes the **full Codegen phase
-  component stack** (frontend → HIR/MIR → codegen → runtime ABI), so version
-  bumps alone invalidate hits.
+  with the graph's sources + **`opt`** (`O0`…`Oz` via `OptLevel::as_str`); the
+  phase fingerprint names the compiler build.
 - **Hit:** reuse LLVM IR text; skip HIR lower, MIR lower, and `emit_llvm`.
 - **Miss:** lower + emit at the selected opt level, then store via
   `encode_ir_artifact` (`ECHOIR01` header).
@@ -187,16 +131,15 @@ binary or link an old archive. Nobody bumps a number for this:
   dependency added later (a workspace crate, or a `Cargo.lock` version bump) must be
   folded into `build.rs`, or the id will miss that change.
 
-`RUNTIME_ABI_VERSION` stays for the **symbol surface** the emitted IR targets (a new
-`echo_runtime_*` symbol, a changed arity); it is part of the IR and Codegen cache
-keys. A runtime fix that changes only behavior needs no bump.
+The symbol surface the IR targets is part of the compiler, so the compiler build
+in every key covers it: a new or re-shaped `echo_runtime_*` symbol needs no bump.
 
 ### AOT binary cache (v4)
 
 - After IR is available, `xo run` (AOT path) keys a native binary with
   `aot_binary_cache_key_with_opt(ir, opt)`: post-opt IR bytes + **opt** token +
-  runtime ABI + **runtime build id** + lower/codegen fingerprints under
-  `.xo/cache/codegen/` (distinct blob name from IR text). Default run/build is
+  **runtime build id** + link mode under `.xo/cache/codegen/` (distinct blob name
+  from IR text). Default run/build is
   **dynamic** link mode.
 - Opt participates via IR content **and** the explicit token (if two levels
   emit identical text they still do not collide).
@@ -223,7 +166,7 @@ keys. A runtime fix that changes only behavior needs no bump.
 ## Proof
 
 ```bash
-cargo test -p echo_fingerprint -p echo_cache -p echo_build -p echo_codegen -p echo_lsp
+cargo test -p echo_fingerprint -p echo_cache -p echo_codegen -p echo_lsp
 cargo build -p xo
 ./target/debug/xo cache gc
 ./target/debug/xo cache clean
@@ -235,5 +178,5 @@ cargo build -p xo
 
 The prior `echo-php-old` tree had large fingerprint/cache/build crates including
 Composer and PHP surface. This design **reuses the phase + version + store
-pattern only**, rewritten for keyword-free Echo and the current crate graph.
+pattern only** (the version half was later removed), rewritten for keyword-free Echo and the current crate graph.
 Do not copy PHP-era code into this repository.

@@ -70,7 +70,7 @@ definition here over redefining the same idea in every layer doc.
 | **Resolver** | Project-wide name, module, and package resolution (`echo_resolver`). |
 | **Compilation graph** | Closed set of sources admitted for one build (entry + imports + store). |
 | **Fingerprint** | Identity of a compiler component or input used for cache invalidation. |
-| **Cache** | Artifact store for incremental builds (`echo_cache` / `echo_build`). |
+| **Cache** | Artifact store for incremental builds (`echo_cache`). |
 
 ## Tooling and proof
 

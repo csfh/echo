@@ -441,15 +441,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "echo_build"
-version = "0.0.1"
-dependencies = [
- "echo_cache",
- "echo_fingerprint",
- "echo_index",
-]
-
-[[package]]
 name = "echo_cache"
 version = "0.0.1"
 dependencies = [
@@ -528,7 +519,6 @@ name = "echo_lsp"
 version = "0.0.1"
 dependencies = [
  "echo_ast",
- "echo_build",
  "echo_cache",
  "echo_diagnostics",
  "echo_index",
@@ -589,7 +579,6 @@ name = "echo_pipeline"
 version = "0.0.1"
 dependencies = [
  "echo_ast",
- "echo_build",
  "echo_cache",
  "echo_codegen",
  "echo_diagnostics",
@@ -618,7 +607,6 @@ dependencies = [
  "echo_ast",
  "echo_cache",
  "echo_diagnostics",
- "echo_fingerprint",
  "echo_index",
  "echo_lexer",
  "echo_parser",
@@ -2154,7 +2142,6 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "echo_ast",
- "echo_build",
  "echo_cache",
  "echo_codegen",
  "echo_codegen_abi",

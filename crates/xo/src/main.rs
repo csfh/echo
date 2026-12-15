@@ -10,7 +10,7 @@ mod repl;
 
 use clap::{Parser, Subcommand};
 use echo_ast::format_ast_kinds;
-use echo_build::project_root_for;
+use echo_cache::project_root_for;
 use echo_cache::{ArtifactStore, CacheLayout, GcReport};
 use echo_diagnostics::{Diagnostics, Severity};
 use echo_fingerprint::{ArtifactPhase, CACHE_FORMAT_VERSION, phase_fingerprint};
@@ -1217,7 +1217,7 @@ fn cmd_cache_status(path: Option<&Path>) -> ExitCode {
     println!("exists: {}", layout.exists());
     println!("cache_format: {CACHE_FORMAT_VERSION}");
     if !layout.exists() {
-        println!("(no cache yet; pipeline does not write artifacts in this milestone)");
+        println!("(no cache yet)");
         return ExitCode::SUCCESS;
     }
     let store = ArtifactStore::new(layout);
@@ -1897,7 +1897,6 @@ fn not_implemented(command: &str, path: Option<&Path>) -> ExitCode {
         echo_resolver::crate_name(),
         echo_fingerprint::crate_name(),
         echo_cache::crate_name(),
-        echo_build::crate_name(),
         echo_reflection::crate_name(),
     );
     ExitCode::from(2)

@@ -54,7 +54,7 @@ impl CacheLayout {
 
     /// Live blobs for `phase` sit under this compiler-only stamp.
     ///
-    /// Stamp is [`phase_fingerprint`] with no extras (versions + format +
+    /// Stamp is [`phase_fingerprint`] with no extras (compiler build + format +
     /// phase name). Source-specific extras stay in the blob file name.
     #[must_use]
     pub fn generation_dir(&self, phase: ArtifactPhase) -> PathBuf {
@@ -104,7 +104,7 @@ pub struct PhaseCacheKey {
     pub phase: ArtifactPhase,
     /// Hash of file contents (or graph inputs).
     pub source_fingerprint: Fingerprint,
-    /// Compiler component mix for this phase.
+    /// Compiler build, phase, source and extra inputs.
     pub phase_fingerprint: PhaseFingerprint,
 }
 
@@ -113,19 +113,13 @@ impl PhaseCacheKey {
     #[must_use]
     pub fn for_source(phase: ArtifactPhase, source_bytes: &[u8], extra: &[(&str, &str)]) -> Self {
         let source_fingerprint = Fingerprint::from_bytes(source_bytes);
-        let src = source_fingerprint.as_str().to_string();
-        let mut owned: Vec<(String, String)> = vec![("source".into(), src)];
-        for (k, v) in extra {
-            owned.push(((*k).into(), (*v).into()));
-        }
-        let borrowed: Vec<(&str, &str)> = owned
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
+        let mut inputs = Vec::with_capacity(1 + extra.len());
+        inputs.push(("source", source_fingerprint.as_str()));
+        inputs.extend_from_slice(extra);
         Self {
             phase,
+            phase_fingerprint: phase_fingerprint(phase, &inputs),
             source_fingerprint,
-            phase_fingerprint: phase_fingerprint(phase, &borrowed),
         }
     }
 
@@ -304,9 +298,43 @@ pub fn hash_bytes(bytes: &[u8]) -> Fingerprint {
     Fingerprint::from_bytes(bytes)
 }
 
+/// Resolve project root for cache: nearest ancestor containing `Cargo.toml` or `.git`,
+/// else parent of `entry`, else cwd.
+#[must_use]
+pub fn project_root_for(entry: &Path) -> PathBuf {
+    let start = if entry.is_file() {
+        entry.parent().unwrap_or(Path::new(".")).to_path_buf()
+    } else {
+        entry.to_path_buf()
+    };
+    let mut cur = start.canonicalize().unwrap_or(start);
+    loop {
+        if cur.join("Cargo.toml").is_file() || cur.join(".git").exists() {
+            return cur;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cache lives at the nearest ancestor with `Cargo.toml` or `.git`.
+    #[test]
+    fn project_root_is_the_nearest_marked_ancestor() {
+        let base = std::env::temp_dir().join(format!("echo-cache-root-{}", std::process::id()));
+        let nested = base.join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(base.join(".git")).unwrap();
+        let file = nested.join("main.echo");
+        fs::write(&file, "").unwrap();
+        assert_eq!(project_root_for(&file), base.canonicalize().unwrap());
+        let _ = fs::remove_dir_all(&base);
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_project() -> PathBuf {

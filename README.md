@@ -61,7 +61,7 @@ compilation pipeline.
 - IR and backend: `echo_hir`, `echo_mir`, `echo_codegen`, `echo_codegen_abi`,
   `echo_runtime`, `echo_std`
 - Project tooling: `echo_index`, `echo_resolver`, `echo_fingerprint`,
-  `echo_cache`, `echo_build`, `echo_reflection`, `echo_lsp`
+  `echo_cache`, `echo_reflection`, `echo_lsp`
 - CLI: `xo`
 - Browser check host: `echo_wasm` (`just wasm`, site `/try`)
 

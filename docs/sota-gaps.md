@@ -55,7 +55,7 @@ LLVM IR string                  echo_codegen::emit_llvm (SSA CFG: blocks + φ)
 
 ### 1.2 Orthogonal layers (not second semantics)
 
-- `echo_fingerprint` / `echo_cache` / `echo_build` — phase keys and `.xo` store  
+- `echo_fingerprint` / `echo_cache` — phase keys and `.xo` store
 - `echo_diagnostics` — shared diagnostic model  
 - `echo_syntax` — leader/metadata tables (not a transform stage)  
 - `echo_codegen_abi` — stable `echo_runtime_*` names  

@@ -149,8 +149,8 @@ Managed `^ expr` paths bind a temp before `ScopeDisown` + scope exits so
 `expr` (especially a `Call`) is **not** evaluated twice. Double-eval used to
 show up as two `keys()` calls in LLVM for thin wrappers like `set.values`.
 
-Bump `MIR_SCHEMA_VERSION` / `MIR_LOWERER_VERSION` in `echo_fingerprint` when MIR
-shape or lowering meaning changes ([`incremental.md`](incremental.md)).
+A MIR change needs no cache bump: every cache key names the compiler build
+([`incremental.md`](incremental.md)).
 
 ## Multi-file methods (`%` / `@`)
 

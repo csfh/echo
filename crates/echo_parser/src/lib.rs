@@ -7,7 +7,7 @@ mod grammar;
 use echo_ast::{File, remap_source_ids};
 use echo_cache::{ArtifactStore, PhaseCacheKey};
 use echo_diagnostics::{Diagnostic, Diagnostics, decode_diagnostics, encode_diagnostics};
-use echo_fingerprint::{ArtifactPhase, phase_fingerprint};
+use echo_fingerprint::ArtifactPhase;
 use echo_lexer::{Lexed, format_diag_codes, lex};
 use echo_source::SourceFile;
 use serde::{Deserialize, Serialize};
@@ -119,8 +119,7 @@ pub fn parse_with_cache(
     }
 
     let parsed = parse_uncached(source);
-    // Do not persist failed parses: a forgotten version bump must not stick
-    // a transient (or pre-fix) parse-error blob to a source path forever.
+    // Only complete, successful parses are reusable.
     if parsed.diagnostics.error_count() > 0 || parsed.file.is_none() {
         return (parsed, ParseCacheOutcome::Miss);
     }
@@ -133,15 +132,11 @@ pub fn parse_with_cache(
 }
 
 fn parse_phase_key(source: &SourceFile) -> PhaseCacheKey {
-    let index_fp = phase_fingerprint(ArtifactPhase::Index, &[]);
     let path = source.path().to_string_lossy();
     PhaseCacheKey::for_source(
         ArtifactPhase::Parse,
         source.text().as_bytes(),
-        &[
-            ("path", path.as_ref()),
-            ("index_fp", index_fp.fingerprint.as_str()),
-        ],
+        &[("path", path.as_ref())],
     )
 }
 
